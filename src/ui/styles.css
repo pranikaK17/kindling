@@ -1,0 +1,52 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ground: #0b0b0f;
+  --color-ink: #f0ece4;
+  --color-accent: #f2c14e;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: ui-serif, Georgia, "Times New Roman", serif;
+}
+
+:root {
+  color-scheme: light dark;
+  /* Per-mode and per-board palettes are carried as custom properties and
+     swapped at the root, so a mode change is one style write rather than a
+     re-render of every card. */
+  --mode-ground: var(--color-ground);
+  --mode-ink: var(--color-ink);
+  --mode-accent: var(--color-accent);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--mode-ground);
+  color: var(--mode-ink);
+  font-family: var(--font-sans);
+  /* Standalone PWA on a notched device: keep content out of the cutouts. */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: contain; /* so pull-to-refresh (F-17) is ours, not the browser's */
+}
+
+/* §9.2 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--mode-accent);
+  outline-offset: 2px;
+}
