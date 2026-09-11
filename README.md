@@ -1,7 +1,7 @@
 # Kindling
 
 A browsable, visual memory for the things you save. Local-first, single-user,
-offline-capable. See [`kindling-prd (1).md`](./kindling-prd%20(1).md) for the
+offline-capable. See [`kindling-prd (1).md`](./kindling-prd%20%281%29.md) for the
 product spec; this README covers how the code is put together.
 
 **Status: Phase 1 complete** — foundations, storage layer, the PWA platform
@@ -102,6 +102,16 @@ codebase reviewable.
 Nothing above `core/db/repo.ts` imports Dexie. That seam is why a v2 sync is a
 migration rather than a rewrite — see
 [ADR 0002](./docs/adr/0002-sync-ready-schema-without-sync.md).
+
+## Documentation
+
+| File | What it is |
+|---|---|
+| [CLAUDE.md](./CLAUDE.md) | Cross-file invariants and constraints. Read first. |
+| [docs/LOG.md](./docs/LOG.md) | Chronological engineering log — what was built, what broke, what was decided. |
+| [docs/HANDOFF.md](./docs/HANDOFF.md) | Current state, what is stubbed, and a prompt to continue in a fresh session. |
+| [docs/adr/](./docs/adr/) | Numbered decision records. |
+| [kindling-prd (1).md](./kindling-prd%20%281%29.md) | The specification. Code cites it by §section and F-tag. |
 
 ## Decisions
 

@@ -31,6 +31,12 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      # The docs carry invariants that are not derivable from the code, so
+      # rotted links and unreferenced ADRs fail the build rather than being
+      # discovered by the next person to trust them.
+      - name: Docs
+        run: npm run check:docs
+
       - name: Unit tests
         run: npm test
 

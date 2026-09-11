@@ -1,0 +1,221 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+Kindling — a local-first, single-user PWA that gives every saved item a
+user-chosen visual identity and presents the library as a shuffled, mood-filtered
+feed rather than a list. `kindling-prd (1).md` is the specification and is
+referenced throughout the code by section (`§7.1`) and requirement (`F-9`) tags.
+When a comment cites a tag, that tag is the source of truth for intent.
+
+Phases 0 and 1 are complete (foundations, storage, PWA platform layer, capture).
+The feed, search, and the image pipeline are not built yet.
+
+## Commands
+
+```bash
+npm run dev              # Vite dev server; service worker is enabled in dev
+npm run build            # tsc -b && vite build (also emits dist/sw.js)
+npm run typecheck        # BOTH projects — see "Two TypeScript projects" below
+npm run lint             # biome check
+npm run lint:fix         # biome check --write
+npm test                 # vitest run — all suites
+npm run test:watch
+```
+
+Single test file or single test:
+
+```bash
+npx vitest run tests/capture.test.ts
+npx vitest run -t 'refuses to fetch loopback by IP'
+```
+
+Verify the CI performance gate locally (§9.1 caps initial JS at 180KB gzipped,
+and CI fails the build on it):
+
+```bash
+npm run build && cat dist/assets/index-*.js | gzip -9 | wc -c
+```
+
+## Two TypeScript projects
+
+`npm run typecheck` runs `tsc -b` (app) **and** `tsc -p tsconfig.api.json`.
+
+- `tsconfig.app.json` — `src`, `tests`, `api`. Has DOM lib.
+- `tsconfig.api.json` — `api` only, **no DOM lib at all**. This is a deliberate
+  boundary check: `api/` deploys as serverless functions, so a stray `window`,
+  `document` or `localStorage` in a route handler must be a type error rather
+  than a production crash. Never add DOM to this project to make an error go
+  away — fix the handler.
+
+Both projects run `strict`, `noUncheckedIndexedAccess` and
+`exactOptionalPropertyTypes`. The last one means an optional property must be
+*absent*, not `undefined`, so build objects with a conditional spread:
+
+```ts
+resolveVisual({ ...base, ...(image ? { image } : {}) });
+```
+
+## Architecture
+
+Feature-sliced, not layer-sliced. The parts that need reading across files:
+
+### Storage is four tiers, split by what loss costs
+
+| Tier | Holds | Loss means |
+|---|---|---|
+| `localStorage` | theme, active mode, session seed | a preference resets |
+| IndexedDB (Dexie) | all records + **irreplaceable** image originals | data loss |
+| Cache API | derived variants, refetchable remotes, app shell | a cache miss |
+| OPFS | unused; candidate for export staging | — |
+
+`core/storage/settings.ts` is `localStorage` and is **only** for values read
+before first paint (the theme is read by an inline script in `index.html`).
+Nothing whose loss matters, and never user content.
+
+### Blobs tier by recoverability, behind one synthetic URL
+
+One predicate decides the tier: `isReplaceable(source)` in `core/db/models.ts`.
+A shared screenshot or upload exists nowhere else → durable IndexedDB. A
+YouTube thumbnail, OG image, Openverse result, or any *derived* variant can be
+refetched or recomputed → evictable Cache API. Do not add a second place that
+makes this decision.
+
+Every image is addressed `/_kindling/blob/{key}` and resolved by the service
+worker, so components render `<img src>` and nothing else — no
+`createObjectURL` lifecycle in a virtualised grid. **The service worker
+deliberately does not read IndexedDB**: a second Dexie connection competes for
+`versionchange` transactions and blocks schema upgrades. The SW serves the Cache
+API tier only; the page falls back to a tracked `blob:` URL for durable bytes
+(`displayUrl` in `core/storage/blobs.ts`). Full reasoning in ADR 0003.
+
+Eviction reuses the feed's own `lastSeenAt` rather than tracking blob access —
+which would mean a write per grid image on the hot scroll path.
+
+### The repository seam
+
+Nothing above `core/db/repo.ts` imports Dexie. Feature code uses the
+`Repository` interface. This is what makes the deferred v2 sync a migration
+rather than a rewrite, and it is narrow on purpose — exposing Dexie's query
+builder through it would leak the engine straight back.
+
+### Schema invariants
+
+These three are easy to break and expensive to discover:
+
+1. **`deletedAt` is `number`, `0` (`LIVE`) means live — never `null`.**
+   IndexedDB omits a record from an index entirely when the indexed field is
+   `null`, so a nullable tombstone makes every live row invisible to
+   `where('deletedAt')` — the hottest query in the app. `tests/db.test.ts` has a
+   regression test named for this trap.
+2. **`Id` uses a custom regex, not `z.string().uuid()`.** Zod's built-in rejects
+   version nibble 7, and UUIDv7 is the point (time-sortable, client-generated).
+   Do not "fix" this back to `.uuid()`.
+3. **A shipped `db.version(n).stores({...})` block is never edited.** Users hold
+   data at every previously shipped version. Add a new `version(n+1)` block.
+   Adding a *non-indexed* field needs no version bump, but give it a Zod
+   `.default()` so old rows still parse.
+
+### Visual resolution
+
+`features/visual/ladder.ts` implements §6.2. F-5 makes it **total** — every path
+terminates in a valid visual, and rung 6 (a typeset quote card) cannot fail.
+Two rules hold it together:
+
+- **Dimensions are mandatory and known before paint.** Masonry heights come
+  from stored aspect ratios (§7.3); a visual without real `width`/`height`
+  means cumulative layout shift against a CLS budget of 0.05. This is why rungs
+  4–5 (OG image, keyword search) are deferred to a job rather than resolved on
+  the save path — their ratio is unknown until decoded.
+- **`visualLocked` gates every automatic path.** F-6 makes a visual immutable
+  because the image *is* the card's identity, but §9.1 wants the card visible in
+  300ms with enrichment async — so the first visual is often a fallback the user
+  never saw. Any auto-resolution or enrichment code must refuse to touch a card
+  with `visualLocked: true`. Only the candidate picker (F-8) or an explicit
+  replace sets it.
+
+Visual selection must be **deterministic** — template, ground colour and seed
+all derive from a stable `hashString` of the content, never `Math.random()`.
+A card whose appearance changes between renders has no identity, and it must
+survive an export/import round trip.
+
+The same rule will apply to the feed: §7.1 specifies deterministic
+`jitter(seed, cardId)` and §7.2 a seeded `mulberry32` PRNG, because pagination
+over a reshuffled list duplicates items across pages. Do not reach for
+`Math.random()` anywhere in ranking or visual resolution.
+
+### `core/algo/` (not yet populated)
+
+Reserved for pure functions — ranking, MMR, dHash, BM25. No I/O, no framework
+imports, property-tested with `fast-check`. Keep it that way; it is what makes
+the interesting parts of this codebase reviewable.
+
+## Security — `api/`
+
+`api/` holds the only two server routes and **no user data**, which §8 makes an
+architectural guarantee rather than a policy. Do not add storage there.
+
+The metadata scraper is the only meaningful attack surface (§9.3). The control
+that actually stops SSRF is the custom socket `lookup` hook in
+`api/_lib/ssrf.ts`, which validates **at connect time**. Validate-then-fetch
+re-resolves the hostname and is defeated by DNS rebinding, so:
+
+- Never replace the `node:http` + `lookup` approach with `fetch`/`undici` —
+  they do not expose the hook, and the hook is the control.
+- Both routes must stay on the **Node runtime**. Edge has no DNS.
+- Redirects are followed manually and re-validated per hop. Automatic following
+  redirects straight to the cloud metadata endpoint.
+- `BlockedRequestError` has two messages. `reason` is for server logs and may
+  name the address; `publicMessage` must never leak one, or the endpoint becomes
+  a port scanner. A blind SSRF is still an SSRF.
+- SVG is excluded from the image proxy allowlist. It can carry `<script>`, and
+  proxying makes it same-origin — stored XSS against the origin holding the
+  whole library.
+
+Everything scraped is Zod-parsed before it can reach IndexedDB.
+`tests/ssrf.test.ts` is written as an attacker's checklist;
+`tests/ssrf.integration.test.ts` stands up a real loopback server and asserts
+we refuse to connect, which is the only way to verify the hook itself.
+
+The rate limiter fails **open** by design — it is abuse prevention, not an
+authorisation control, and a Redis blip must not stop the user saving. The SSRF
+guard is independent and never fails open. Set `UPSTASH_REDIS_REST_URL` and
+`UPSTASH_REDIS_REST_TOKEN` in production; without them the in-memory limiter
+limits nothing across serverless instances.
+
+## PWA and website are one build
+
+`core/platform/capabilities.ts` feature-detects; it never sniffs the user agent.
+The same Chrome on the same phone has a share target when installed and none
+when browsing, so a UA string cannot answer the question.
+
+The rule: **degrade the path, not the product.** No capability gap may remove a
+job-to-be-done. Without a share target the user pastes instead of tapping (F-2
+exists as that fallback); they never lose the ability to save.
+
+The share target (F-1) is the load-bearing feature. It is `POST` +
+`multipart/form-data` because a GET target cannot receive shared *images*, and
+screenshots are the primary LinkedIn path (F-3). That forces:
+
+- `strategies: 'injectManifest'` in `vite.config.ts` with a hand-written
+  `src/sw.ts`. No SW generator can produce the POST handler.
+- History-API routing, not hash routing (`src/ui/router.tsx`). A fragment never
+  reaches the server or the SW, so hash routing cannot receive a share at all.
+- `/save` must return the app shell on the server (`vercel.json` rewrite), or
+  the SW's 303 redirect lands on a 404.
+- The SW writes shares to an `inbox` table with **raw `indexedDB`**, not Dexie
+  (bundle size, and no second connection). `boot()` drains it read-and-delete in
+  one transaction so two tabs cannot both claim a share.
+
+## Conventions
+
+- Conventional Commits. Commit messages state *why*, and name any bug found or
+  PRD deviation.
+- Record every non-obvious decision as an ADR in `docs/adr/`, numbered. Where a
+  decision deviates from the PRD, say so explicitly in the ADR (see 0004).
+- Append to `docs/LOG.md` as work lands — it is the chronological engineering
+  log and the handoff surface between sessions.
+- Comments explain *why*, and cite the PRD tag. Do not add comments that restate
+  the code.
