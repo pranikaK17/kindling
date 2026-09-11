@@ -1,57 +1,86 @@
 import { type BootResult, boot } from '@/core/platform/boot';
 import { capturePaths } from '@/core/platform/capabilities';
 import { canInstall, onInstallAvailability, promptInstall } from '@/core/platform/install';
-import { useEffect, useState } from 'react';
+import { SaveScreen } from '@/features/capture/SaveScreen';
+import { useRoute } from '@/ui/router';
+import { useCallback, useEffect, useState } from 'react';
 
 /**
- * Phase 0 shell.
+ * Two surfaces so far: the diagnostic shell and the save sheet.
  *
- * Deliberately not the feed — this surface exists to make the platform layer
- * observable while the rest is built. Which storage tier is live, whether a
- * persistence grant was given, whether a share target is actually registered:
- * all of it is invisible in normal operation and expensive to debug later.
+ * The feed is deliberately still absent — §7.1's design note is explicit that
+ * under ~150 cards ranking barely matters and the feed feels repetitive within
+ * a week regardless, so capture volume is the real dependency and the feed is
+ * not worth building against an empty library.
  */
 export function App() {
   const [state, setState] = useState<BootResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [installable, setInstallable] = useState(canInstall());
+  const { path, navigate } = useRoute();
+
+  const refresh = useCallback(() => {
+    boot().then(setState, (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  }, []);
 
   useEffect(() => {
-    boot().then(setState, (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+    refresh();
     return onInstallAvailability(setInstallable);
-  }, []);
+  }, [refresh]);
 
   if (error) {
     return (
       <main className="p-6">
         <h1 className="text-lg font-semibold text-red-400">Boot failed</h1>
-        <pre className="mt-2 text-sm opacity-70">{error}</pre>
+        <pre className="mt-2 whitespace-pre-wrap text-sm opacity-70">{error}</pre>
       </main>
     );
   }
 
   if (!state) return <main className="p-6 opacity-60">Opening library…</main>;
 
+  if (path === '/save') {
+    return (
+      <main>
+        <SaveScreen
+          pendingShares={state.pendingShares}
+          onSaved={() => {
+            refresh();
+            navigate('/');
+          }}
+        />
+      </main>
+    );
+  }
+
   const { capabilities: caps, storage } = state;
 
   return (
     <main className="mx-auto max-w-xl p-6">
-      <header className="mb-8">
+      <header className="mb-6">
         <h1 className="text-2xl font-semibold tracking-tight">Kindling</h1>
         <p className="mt-1 text-sm opacity-60">
-          {state.cardCount === 0 ? 'Empty library — Phase 0 shell.' : `${state.cardCount} cards.`}
+          {state.cardCount === 0 ? 'Empty library.' : `${state.cardCount} cards.`}
         </p>
       </header>
+
+      <button
+        type="button"
+        onClick={() => navigate('/save')}
+        className="mb-4 w-full rounded-lg px-4 py-3 text-sm font-semibold"
+        style={{ background: 'var(--mode-accent)', color: 'var(--mode-ground)' }}
+      >
+        Save something
+      </button>
 
       {installable && (
         <button
           type="button"
           onClick={() => void promptInstall()}
-          className="mb-8 w-full rounded-lg px-4 py-3 text-sm font-medium"
-          style={{ background: 'var(--mode-accent)', color: 'var(--mode-ground)' }}
+          className="mb-8 w-full rounded-lg px-4 py-3 text-sm font-medium ring-1 ring-white/15"
         >
           Install Kindling
-          <span className="ml-2 font-normal opacity-70">— unlocks the share sheet</span>
+          <span className="ml-2 font-normal opacity-60">— unlocks the share sheet</span>
         </button>
       )}
 
@@ -95,10 +124,11 @@ export function App() {
 
       {state.pendingShares.length > 0 && (
         <Panel title="Inbox">
-          <p className="text-sm opacity-70">
-            {state.pendingShares.length} pending share(s) drained — Phase 1 will turn these into
-            cards.
-          </p>
+          <Row
+            label="Pending shares"
+            value={String(state.pendingShares.length)}
+            hint="open Save to turn into cards"
+          />
         </Panel>
       )}
     </main>
@@ -114,15 +144,7 @@ function Panel({ title, children }: { title: string; children: React.ReactNode }
   );
 }
 
-function Row({
-  label,
-  value,
-  hint,
-}: {
-  label: string;
-  value: boolean | string;
-  hint?: string;
-}) {
+function Row({ label, value, hint }: { label: string; value: boolean | string; hint?: string }) {
   const bool = typeof value === 'boolean';
   return (
     <div className="flex items-baseline justify-between gap-4 py-2.5 text-sm">
@@ -132,7 +154,7 @@ function Row({
       </dt>
       <dd
         className="shrink-0 font-mono text-xs"
-        style={bool ? { color: value ? 'var(--mode-accent)' : undefined } : undefined}
+        style={bool && value ? { color: 'var(--mode-accent)' } : undefined}
       >
         {bool ? (value ? 'yes' : 'no') : value}
       </dd>

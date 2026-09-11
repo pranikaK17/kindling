@@ -164,6 +164,19 @@ export const Card = z.object({
   /** F-5 / F-6: mandatory and immutable once chosen. */
   visual: Visual,
 
+  /**
+   * True once the *user* has chosen this visual — via the candidate picker
+   * (F-8) or an explicit replace (F-6).
+   *
+   * F-6 makes a visual immutable because the image is the card's identity. But
+   * §9.1 also demands the card be visible within 300ms of saving, with
+   * enrichment async, which means the first visual is often a fallback the
+   * user has never seen. Distinguishing the two is what lets background
+   * enrichment upgrade a placeholder without ever overwriting a real choice:
+   * every auto-resolution path must refuse to touch a locked visual.
+   */
+  visualLocked: z.boolean().default(false),
+
   // ── Ranking state (§7.1) ──
   lastSeenAt: Timestamp.nullable(),
   viewCount: z.number().int().nonnegative(),

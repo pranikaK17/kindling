@@ -23,6 +23,8 @@ jobs:
       - run: npm ci
 
       # Ordered cheapest-first so a broken PR fails in seconds, not minutes.
+      # Runs both projects: the app (with DOM) and api/ with no DOM lib at all,
+      # so a stray `window` in a serverless handler fails here.
       - name: Typecheck
         run: npm run typecheck
 

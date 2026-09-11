@@ -1,0 +1,22 @@
+{
+  "// ": "Server-only gate. `api/` is deployed as serverless functions, so it must compile with NO DOM lib at all — that is what makes an accidental `window`, `localStorage` or `document` reference in a route handler a type error rather than a runtime crash in production. tsconfig.app.json also covers these files (so the tests can import them), but with DOM present; this project is the boundary check.",
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["api"]
+}
