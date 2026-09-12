@@ -155,11 +155,12 @@ const swControls = (): boolean =>
  * the return type is a promise in both cases: callers should not branch on
  * whether the SW happens to be up yet.
  */
-export async function displayUrl(key: BlobKey): Promise<string | null> {
-  if (swControls()) return blobPath(key);
-
-  const existing = objectUrls.get(key);
-  if (existing) return existing;
+export async function displayUrl(
+  key: BlobKey,
+  { durable = false }: { durable?: boolean } = {},
+): Promise<string | null> {
+  const immediate = cachedDisplayUrl(key, { durable });
+  if (immediate) return immediate;
 
   const data = await getBlob(key);
   if (!data) return null;
@@ -167,6 +168,22 @@ export async function displayUrl(key: BlobKey): Promise<string | null> {
   const url = URL.createObjectURL(data);
   objectUrls.set(key, url);
   return url;
+}
+
+/**
+ * The URL to render right now, without an async hop, or null if one must be
+ * minted first.
+ *
+ * `durable` matters because the service worker serves only the Cache API tier
+ * (ADR 0003). A durable key — a shared screenshot's original — lives in
+ * IndexedDB, so its synthetic path would 404 even with the SW in control.
+ */
+export function cachedDisplayUrl(
+  key: BlobKey,
+  { durable = false }: { durable?: boolean } = {},
+): string | null {
+  if (!durable && swControls()) return blobPath(key);
+  return objectUrls.get(key) ?? null;
 }
 
 export function releaseDisplayUrl(key: BlobKey): void {

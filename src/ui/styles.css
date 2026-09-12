@@ -24,6 +24,12 @@ body,
   height: 100%;
 }
 
+/* So pull-to-refresh (F-17) is ours, not the browser's. The viewport takes
+   overscroll-behavior from the root element only; on body it does nothing. */
+html {
+  overscroll-behavior-y: contain;
+}
+
 body {
   margin: 0;
   background: var(--mode-ground);
@@ -33,7 +39,37 @@ body {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
     env(safe-area-inset-left);
   -webkit-font-smoothing: antialiased;
-  overscroll-behavior-y: contain; /* so pull-to-refresh (F-17) is ours, not the browser's */
+}
+
+/* The card view and the view sheet are modal <dialog>s: top layer, and the page
+   behind them inert. These undo the user-agent box so each fills its space. */
+.card-view,
+.view-sheet {
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--mode-ground);
+  color: var(--mode-ink);
+}
+.card-view {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+.view-sheet {
+  inset: auto 0 0 0;
+  width: 100%;
+  max-width: 36rem;
+  max-height: 85vh;
+  margin: 0 auto;
+  border-radius: 1rem 1rem 0 0;
+}
+.view-sheet::backdrop {
+  background: rgb(0 0 0 / 0.6);
 }
 
 /* §9.2 */
@@ -49,4 +85,158 @@ body {
 :focus-visible {
   outline: 2px solid var(--mode-accent);
   outline-offset: 2px;
+}
+
+/* ─── Feed tiles (§7.3) ────────────────────────────────────────────────────── */
+
+.feed-tile {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+  border-radius: 0.75rem;
+  /* Every tile's size is known before paint, so the browser can treat each as
+     an island for layout and paint. */
+  contain: strict;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* §9.2. Drawn inside the tile, because paint containment and the rounded clip
+   would cut an outside outline. Two rings, so it shows on a light image and a
+   dark one alike. */
+.feed-tile:focus-visible {
+  outline: none;
+}
+.feed-tile:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 3px var(--mode-accent), inset 0 0 0 5px var(--mode-ground);
+  pointer-events: none;
+}
+
+.feed-image-ground {
+  width: 100%;
+  height: 100%;
+  background-size: cover;
+  background-position: center;
+}
+
+.feed-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  /* A no-op at the tile's own ratio. It crops only a scrolling screenshot past
+     the 1:2 clamp, from the top, where its content starts. */
+  object-fit: cover;
+  object-position: center top;
+  opacity: 0;
+  transition: opacity 180ms ease-out;
+}
+.feed-image[data-loaded="true"] {
+  opacity: 1;
+}
+
+/* ─── Home chrome ──────────────────────────────────────────────────────────── */
+
+.mode-bar {
+  scrollbar-width: none;
+}
+
+.mode-chip {
+  flex: none;
+  border-radius: 9999px;
+  padding: 0.375rem 0.875rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  background: rgb(255 255 255 / 0.07);
+}
+.mode-chip[aria-pressed="true"] {
+  background: var(--mode-accent);
+  color: var(--mode-ground);
+}
+
+.header-button {
+  flex: none;
+  border-radius: 0.5rem;
+  padding: 0.375rem 0.75rem;
+  font-size: 0.875rem;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.15);
+}
+.header-button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 2px var(--mode-accent);
+}
+
+.view-option {
+  cursor: pointer;
+  border-radius: 9999px;
+  padding: 0.375rem 0.875rem;
+  font-size: 0.875rem;
+  background: rgb(255 255 255 / 0.07);
+}
+.view-option:has(:checked) {
+  background: var(--mode-accent);
+  color: var(--mode-ground);
+}
+.view-option:has(:focus-visible) {
+  outline: 2px solid var(--mode-accent);
+  outline-offset: 2px;
+}
+
+.save-fab {
+  position: fixed;
+  right: max(1rem, env(safe-area-inset-right));
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  z-index: 20;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 9999px;
+  background: var(--mode-accent);
+  color: var(--mode-ground);
+  font-size: 1.75rem;
+  line-height: 1;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.45);
+}
+
+/* F-17. Moved by pull.ts writing its style, not by a React render per touchmove. */
+.pull-indicator {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) - 2.5rem);
+  left: 50%;
+  z-index: 30;
+  width: 2rem;
+  height: 2rem;
+  margin-left: -1rem;
+  border: 2px solid var(--mode-accent);
+  border-radius: 9999px;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 200ms ease-out, opacity 200ms ease-out;
+}
+.pull-indicator[data-armed="true"] {
+  background: var(--mode-accent);
+}
+
+/* F-15: hidden until a long press or keyboard focus. */
+.feed-title {
+  position: absolute;
+  inset: auto 0 0 0;
+  margin: 0;
+  padding: 2.25rem 0.75rem 0.625rem;
+  background: linear-gradient(to bottom, transparent, rgb(0 0 0 / 0.82));
+  color: #fff;
+  font-size: 0.8125rem;
+  line-height: 1.3;
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+  pointer-events: none;
+}
+.feed-tile:focus-visible .feed-title,
+.feed-title[data-visible="true"] {
+  opacity: 1;
 }

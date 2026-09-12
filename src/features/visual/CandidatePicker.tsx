@@ -31,9 +31,12 @@ type State =
 export default function CandidatePicker({
   cardId,
   keywords,
+  keepLabel = 'Keep the typeset card',
   onDone,
 }: {
   cardId: Id;
+  /** What declining means here: a typeset card after a save, the current picture in the card view. */
+  keepLabel?: string;
   /** Must be referentially stable — a new array reruns the search. */
   keywords: readonly string[];
   onDone: (picked: boolean) => void;
@@ -169,7 +172,7 @@ export default function CandidatePicker({
         onClick={() => onDone(false)}
         className="mt-6 w-full rounded-lg px-4 py-3 text-sm font-medium ring-1 ring-white/15"
       >
-        Keep the typeset card
+        {keepLabel}
       </button>
       <p className="mt-3 text-xs opacity-40">
         CC-licensed images via Openverse. The credit is saved with the card.
