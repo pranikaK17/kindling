@@ -20,6 +20,7 @@
  *   npm run check:feed                  # vite build, then check
  *   npm run check:feed -- --no-build    # use the existing dist/ (CI, after Build)
  *   npm run check:feed -- --gate-frames # also fail on frame timing
+ *   npm run check:feed -- --touch-drag  # scroll as CI's Ubuntu Chrome must (see step 5)
  *   npm run check:feed -- --headed      # watch it
  */
 
@@ -33,6 +34,7 @@ import { build, createServer, preview } from 'vite';
 const args = new Set(process.argv.slice(2));
 const headed = args.has('--headed');
 const gateFrames = args.has('--gate-frames');
+const forceDrag = args.has('--touch-drag');
 
 // ── What is being approximated ──────────────────────────────────────────────
 
@@ -889,20 +891,43 @@ try {
   // ── 5. Scroll ~20,000px with a touch gesture ──
   await call(startScrollProbe);
   const gestureStart = Date.now();
-  await send('Input.synthesizeScrollGesture', {
-    x: Math.round(PHONE.width / 2),
-    y: PHONE.height - 150,
-    yDistance: -SCROLL_STROKE_PX,
-    repeatCount: SCROLL_STROKES,
-    repeatDelayMs: 0,
-    gestureSourceType: 'touch',
-    speed: 1600,
-    preventFling: true,
-  });
+  const strokeFrom = { x: Math.round(PHONE.width / 2), y: PHONE.height - 150 };
+  const synthesizedStrokes = (repeatCount) =>
+    send('Input.synthesizeScrollGesture', {
+      ...strokeFrom,
+      yDistance: -SCROLL_STROKE_PX,
+      repeatCount,
+      repeatDelayMs: 0,
+      gestureSourceType: 'touch',
+      speed: 1600,
+      preventFling: true,
+    });
+  // On the Ubuntu runner, Chrome 152's synthesized touch gesture sends a
+  // touchstart and no touchmove, so nothing scrolls; mouse and default sources
+  // do scroll there. A drag dispatched move by move is still touch. Detected by
+  // whether the first stroke moved the page, not by platform, and reported, so
+  // frame timings from the two inputs are not compared as if they were one.
+  if (!forceDrag) await synthesizedStrokes(1);
+  const synthesized = !forceDrag && (await evaluate('window.scrollY')) > 0;
+  if (synthesized) {
+    await synthesizedStrokes(SCROLL_STROKES - 1);
+  } else {
+    const steps = SCROLL_STROKE_PX / 20;
+    for (let stroke = 0; stroke < SCROLL_STROKES; stroke += 1) {
+      await touch('touchStart', [strokeFrom]);
+      for (let i = 1; i <= steps; i += 1) {
+        await touch('touchMove', [{ x: strokeFrom.x, y: strokeFrom.y - i * 20 }]);
+        await sleep(16);
+      }
+      await touch('touchEnd', []);
+      await sleep(50);
+    }
+  }
   const gestureMs = Date.now() - gestureStart;
   const probe = await evaluate('window.__scrollProbe.stop()');
   const frames = [...probe.frames].sort((a, b) => a - b);
   metrics.scroll = {
+    input: synthesized ? 'synthesized touch gesture' : 'dispatched touch drag',
     scrolledPx: Math.round(probe.scrollY),
     gestureMs,
     frames: frames.length,
