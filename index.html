@@ -9,6 +9,9 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+    <!-- Without one, every load requests /favicon.ico: a 404 locally, and the
+         SPA shell in production, where the rewrite catches it. -->
+    <link rel="icon" type="image/png" href="/icons/icon-192.png" />
     <script>
       // Applied before first paint. This is the entire reason the theme lives
       // in localStorage rather than IndexedDB — see core/storage/settings.ts.
