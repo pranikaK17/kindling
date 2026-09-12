@@ -1,3 +1,11 @@
+import { SHOWN_WINDOW } from '@/core/algo/rank';
+import {
+  STABILITY_SEED,
+  daysSinceSeen,
+  nextStability,
+  retrievability,
+} from '@/core/algo/retrievability';
+import { liveQuery } from 'dexie';
 import { type KindlingDB, db } from './db';
 import { newId } from './ids';
 import {
@@ -74,9 +82,26 @@ export interface Repository {
 
   /** §7.1 step 1: record a view and grow the card's stability. */
   markSeen(id: Id, at?: number): Promise<void>;
+  /** The feed's batched form of `markSeen`: one transaction, not one per card. */
+  markSeenMany(ids: readonly Id[], at?: number): Promise<void>;
+  /** A deliberate open of the card view: a view, and a quality signal (§7.1 step 3). */
+  markOpened(id: Id, at?: number): Promise<void>;
 
   /** The only write path for a card's visual, so F-6 is enforced in one place. */
   setVisual(id: Id, change: VisualChange): Promise<VisualWriteResult>;
+  /**
+   * Replace a card's keywords (F-10). A field update inside a transaction,
+   * never a read-modify-`putCard`, which would write back a visual read before
+   * enrichment changed it.
+   */
+  setKeywords(id: Id, keywords: readonly string[]): Promise<Card | undefined>;
+
+  /**
+   * Live copies of specific cards, re-delivered whenever any of them changes —
+   * in this tab or another. Scoped to ids so the feed pays for the tiles it
+   * has mounted, not a re-read of the whole library on every view it records.
+   */
+  observeCards(ids: readonly Id[], listener: (cards: Card[]) => void): () => void;
 
   // Boards & modes
   allBoards(): Promise<Board[]>;
@@ -89,23 +114,37 @@ export interface Repository {
   pushShown(ids: readonly Id[]): Promise<void>;
 }
 
-/** §7.1: S <- S * 1.4 on each view, clamped. */
-const STABILITY_GROWTH = 1.4;
-const STABILITY_MAX = 365;
-const STABILITY_SEED = 1;
+export { SHOWN_WINDOW };
 
-/** §7.2: rolling LRU of the last ~40 shown cards. */
-export const SHOWN_WINDOW = 40;
-
-export function growStability(current: number): number {
-  return Math.min(STABILITY_MAX, current * STABILITY_GROWTH);
-}
+/**
+ * §7.1 stability growth. `retrievabilityAtView` defaults to 0 — a forgotten
+ * card — which is the PRD's unconditional ×1.4.
+ */
+export const growStability = (current: number, retrievabilityAtView = 0): number =>
+  nextStability(current, retrievabilityAtView);
 
 export const seedStability = (): number => STABILITY_SEED;
 
 /** Live rows only. Every read path must exclude tombstones. */
 const live = <T extends { deletedAt: number }>(rows: T[]): T[] =>
   rows.filter((r) => r.deletedAt === LIVE);
+
+/**
+ * Ranking state after a view at `at`.
+ *
+ * Rows are read raw from IndexedDB, so a field added later with a Zod default
+ * (`openCount`) is absent — not defaulted — on a row written before it existed.
+ */
+function viewed(card: Card, at: number): Card {
+  const r = retrievability(daysSinceSeen(card.lastSeenAt, card.createdAt, at), card.stability);
+  return {
+    ...card,
+    lastSeenAt: Math.max(at, card.lastSeenAt ?? 0),
+    viewCount: (card.viewCount ?? 0) + 1,
+    stability: nextStability(card.stability, r),
+    updatedAt: at,
+  };
+}
 
 export class DexieRepository implements Repository {
   constructor(private readonly database: KindlingDB = db) {}
@@ -157,15 +196,28 @@ export class DexieRepository implements Repository {
   }
 
   async markSeen(id: Id, at = Date.now()): Promise<void> {
-    await this.database.transaction('rw', this.database.cards, async () => {
-      const card = await this.database.cards.get(id);
-      if (!card) return;
-      await this.database.cards.update(id, {
-        lastSeenAt: at,
-        viewCount: card.viewCount + 1,
-        stability: growStability(card.stability),
-        updatedAt: at,
-      });
+    await this.markSeenMany([id], at);
+  }
+
+  async markSeenMany(ids: readonly Id[], at = Date.now()): Promise<void> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return;
+    const { cards } = this.database;
+    await this.database.transaction('rw', cards, async () => {
+      const rows = await cards.bulkGet(unique);
+      const updated = rows
+        .filter((c): c is Card => c !== undefined && c.deletedAt === LIVE)
+        .map((c) => viewed(c, at));
+      if (updated.length > 0) await cards.bulkPut(updated);
+    });
+  }
+
+  async markOpened(id: Id, at = Date.now()): Promise<void> {
+    const { cards } = this.database;
+    await this.database.transaction('rw', cards, async () => {
+      const card = await cards.get(id);
+      if (!card || card.deletedAt !== LIVE) return;
+      await cards.put({ ...viewed(card, at), openCount: (card.openCount ?? 0) + 1 });
     });
   }
 
@@ -190,6 +242,34 @@ export class DexieRepository implements Repository {
       await this.enqueueOutbox('cards', id, 'put');
       return 'applied';
     });
+  }
+
+  async setKeywords(id: Id, keywords: readonly string[]): Promise<Card | undefined> {
+    const { cards, outbox } = this.database;
+    return this.database.transaction('rw', cards, outbox, async () => {
+      const card = await cards.get(id);
+      if (!card || card.deletedAt !== LIVE) return undefined;
+      const next = Card.parse({
+        ...card,
+        keywords: [...new Set(keywords.map(normalise))].filter((k) => k.length > 0).slice(0, 12),
+        updatedAt: Date.now(),
+      });
+      await cards.put(next);
+      await this.enqueueOutbox('cards', id, 'put');
+      return next;
+    });
+  }
+
+  observeCards(ids: readonly Id[], listener: (cards: Card[]) => void): () => void {
+    const keys = [...ids];
+    const subscription = liveQuery(() => this.database.cards.bulkGet(keys)).subscribe({
+      next: (rows) =>
+        listener(rows.filter((c): c is Card => c !== undefined && c.deletedAt === LIVE)),
+      // A failed read leaves tiles on the snapshot they were ranked with, which
+      // is still a valid visual for every one of them (F-5).
+      error: (error: unknown) => console.warn('[repo] observeCards failed:', error),
+    });
+    return () => subscription.unsubscribe();
   }
 
   // ── Boards & modes ──

@@ -119,6 +119,7 @@ export async function saveCard(input: SaveInput): Promise<SaveResult> {
     visualLocked: false,
     lastSeenAt: null,
     viewCount: 0,
+    openCount: 0,
     stability: seedStability(),
     dhash: null,
   };

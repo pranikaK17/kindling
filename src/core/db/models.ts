@@ -192,6 +192,16 @@ export const Card = z.object({
   lastSeenAt: Timestamp.nullable(),
   viewCount: z.number().int().nonnegative(),
   /**
+   * Deliberate opens of the card view. Distinct from `viewCount`, which the
+   * feed increments whenever a card rests on screen: §7.1's quality prior
+   * rewards "opened more than once", and counting feed views instead would
+   * reward the ranker for its own output.
+   *
+   * Defaulted so older rows parse. Dexie hands rows back raw, though, so code
+   * reading a stored card must still treat this as possibly absent.
+   */
+  openCount: z.number().int().nonnegative().default(0),
+  /**
    * Per-card stability S in R(t) = exp(-t / S). Grows on each view
    * (S <- S * 1.4, clamped). Seeded at 1 day for a never-seen card.
    */
@@ -228,6 +238,7 @@ export const ModeFilters = z.object({
   hasNote: z.boolean().nullable(),
   hasUrl: z.boolean().nullable(),
 });
+export type ModeFilters = z.infer<typeof ModeFilters>;
 
 export const Mode = z.object({
   id: Id,
@@ -249,6 +260,11 @@ export const Mode = z.object({
     lambda: z.number().min(0).max(1),
   }),
   isSeeded: z.boolean(),
+  /**
+   * The revision of the seeded spec (core/db/seed.ts) this row was written
+   * from. Absent on rows from before revisions existed, which are revision 1.
+   */
+  seedRevision: z.number().int().nonnegative().default(1),
 });
 export type Mode = z.infer<typeof Mode>;
 

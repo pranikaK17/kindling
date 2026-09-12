@@ -4,7 +4,7 @@ import { type InboxItem, LIVE } from '@/core/db/models';
 import { DEFAULT_MODE_NAME, seedModes } from '@/core/db/seed';
 import { type Capabilities, detectCapabilities } from '@/core/platform/capabilities';
 import { type StorageStatus, evictIfNeeded, storageStatus } from '@/core/storage/quota';
-import { getSetting, reseed, setSetting } from '@/core/storage/settings';
+import { getSetting, reseed, sessionExpired, setSetting } from '@/core/storage/settings';
 
 export interface BootResult {
   capabilities: Capabilities;
@@ -41,9 +41,10 @@ export async function boot(): Promise<BootResult> {
   if (!active) throw new Error('Mode seeding produced no modes');
   if (active.id !== storedModeId) setSetting('activeModeId', active.id);
 
-  // F-17: a fresh session gets a fresh shuffle, but the seed must be minted
-  // once and persisted, or pagination duplicates cards across pages (§7.2).
-  if (getSetting('sessionSeed') === 1) reseed();
+  // F-17: a new session gets a fresh shuffle. Within one — a reload, or the OS
+  // restoring a backgrounded PWA — the seed persists, so the order does not
+  // move under the user (§7.2).
+  if (sessionExpired()) reseed();
 
   const pendingShares = await drainInbox();
   const cardCount = await db.cards.where('deletedAt').equals(LIVE).count();

@@ -1,8 +1,18 @@
+import { DAY_MS, VIEW_STABILITY_FLOOR } from '@/core/algo/retrievability';
 import { type KindlingDB, createDB } from '@/core/db/db';
 import { idTimestamp, newId } from '@/core/db/ids';
 import { Card, LIVE, TEMPLATE_RATIO, isReplaceable, visualRatio } from '@/core/db/models';
 import { DexieRepository, SHOWN_WINDOW, growStability, normalise } from '@/core/db/repo';
 import { beforeEach, describe, expect, it } from 'vitest';
+
+/** Poll for an asynchronous delivery, such as a liveQuery emission. */
+async function until(condition: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for condition');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
 
 let db: KindlingDB;
 let repo: DexieRepository;
@@ -99,15 +109,105 @@ describe('repository', () => {
     expect(await repo.allCards()).toHaveLength(2);
   });
 
-  it('records a view and grows stability', async () => {
-    const card = makeCard({ stability: 1 });
+  const AT = 1_700_000_000_000;
+  const forgottenCard = () =>
+    makeCard({ stability: 1, createdAt: AT - 60 * DAY_MS, updatedAt: AT - 60 * DAY_MS });
+
+  it('records a view, raising a card seen for the first time to the view floor', async () => {
+    const card = forgottenCard();
     await repo.putCard(card);
-    await repo.markSeen(card.id, 1_700_000_000_000);
+    await repo.markSeen(card.id, AT);
 
     const seen = await repo.getCard(card.id);
     expect(seen?.viewCount).toBe(1);
-    expect(seen?.lastSeenAt).toBe(1_700_000_000_000);
-    expect(seen?.stability).toBeCloseTo(1.4);
+    expect(seen?.lastSeenAt).toBe(AT);
+    expect(seen?.stability).toBe(VIEW_STABILITY_FLOOR);
+  });
+
+  it('does not grow stability for a card seen a minute ago', async () => {
+    const card = forgottenCard();
+    await repo.putCard(card);
+    await repo.markSeen(card.id, AT);
+    await repo.markSeen(card.id, AT + 60_000);
+
+    const seen = await repo.getCard(card.id);
+    expect(seen?.viewCount).toBe(2);
+    expect(seen?.stability).toBeCloseTo(VIEW_STABILITY_FLOOR, 2);
+  });
+
+  it('grows the stability of a card that had been forgotten by ×1.4', async () => {
+    const card = makeCard({
+      stability: 30,
+      createdAt: AT - 400 * DAY_MS,
+      updatedAt: AT - 300 * DAY_MS,
+      lastSeenAt: AT - 300 * DAY_MS,
+    });
+    await repo.putCard(card);
+    await repo.markSeen(card.id, AT);
+    expect((await repo.getCard(card.id))?.stability).toBeCloseTo(42, 2);
+  });
+
+  it('records a batch of views in one call, once per card, skipping unknown and deleted cards', async () => {
+    const [a, b, gone] = [forgottenCard(), forgottenCard(), forgottenCard()];
+    for (const c of [a, b, gone]) await repo.putCard(c);
+    await repo.deleteCard(gone.id);
+
+    await repo.markSeenMany([a.id, b.id, gone.id, newId(), a.id], AT);
+
+    expect((await repo.getCard(a.id))?.viewCount).toBe(1);
+    expect((await repo.getCard(b.id))?.lastSeenAt).toBe(AT);
+    expect((await db.cards.get(gone.id))?.viewCount).toBe(0);
+  });
+
+  it('counts opens, even on a row written before openCount existed', async () => {
+    const card = forgottenCard();
+    await repo.putCard(card);
+    // A Phase 2 row. Dexie returns rows raw, so the Zod default never applies
+    // on read — `openCount + 1` would be NaN without the guard.
+    const legacy = { ...(await db.cards.get(card.id)) } as Record<string, unknown>;
+    Reflect.deleteProperty(legacy, 'openCount');
+    await db.cards.put(legacy as Card);
+
+    await repo.markOpened(card.id, AT);
+    await repo.markOpened(card.id, AT + DAY_MS);
+
+    const opened = await repo.getCard(card.id);
+    expect(opened?.openCount).toBe(2);
+    expect(opened?.viewCount).toBe(2);
+  });
+
+  it('replaces keywords without writing back a visual that changed in between', async () => {
+    const card = makeCard({ keywords: ['octopus'] });
+    await repo.putCard(card);
+    // Enrichment lands after the card view read the card.
+    const changed = { ...card.visual, text: 'Changed underneath.' } as Card['visual'];
+    expect(await repo.setVisual(card.id, { visual: changed, dhash: null, mode: 'auto' })).toBe(
+      'applied',
+    );
+
+    const updated = await repo.setKeywords(card.id, [' Lighthouse ', 'lighthouse', 'Moss']);
+    expect(updated?.keywords).toEqual(['lighthouse', 'moss']);
+    expect((await repo.getCard(card.id))?.visual).toMatchObject({ text: 'Changed underneath.' });
+    expect(await repo.setKeywords(newId(), ['x'])).toBeUndefined();
+  });
+
+  it('delivers live copies of the cards it observes, until unsubscribed', async () => {
+    const card = forgottenCard();
+    await repo.putCard(card);
+    const deliveries: Card[][] = [];
+    const stop = repo.observeCards([card.id, newId()], (cards) => deliveries.push(cards));
+
+    await until(() => deliveries.length > 0);
+    expect(deliveries[0]?.map((c) => c.id)).toEqual([card.id]);
+
+    await repo.markSeen(card.id, AT);
+    await until(() => deliveries.some((d) => d[0]?.viewCount === 1));
+
+    stop();
+    const count = deliveries.length;
+    await repo.markSeen(card.id, AT + DAY_MS);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(deliveries).toHaveLength(count);
   });
 
   it('writes an outbox entry per mutation, so v2 sync has a log to replay', async () => {

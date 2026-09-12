@@ -10,6 +10,124 @@ what was deliberately deferred, and any deviation from
 
 ---
 
+## 2026-09-12 — Phase 3: the feed
+
+**Commit** in progress · **Status** ranking and geometry landed and unit-verified; the
+feed UI is written and awaiting its real-browser run
+
+Phase 2 was committed first, on its own, as `750e2fe`.
+
+### Built so far
+
+| Area | Files | Notes |
+|---|---|---|
+| Retrievability | `core/algo/retrievability.ts` | R(t) = exp(−t/S); growth scaled by (1 − R); 14-day floor after a view |
+| Affinity | `core/algo/affinity.ts` | Sparse cosine against a binary card vector |
+| Diversity | `core/algo/mmr.ts` | Windowed MMR, k = 8, over a bounded candidate pool |
+| Composite + §7.2 | `core/algo/rank.ts` | Deterministic jitter, repeat penalty, input-order invariant |
+| Geometry | `core/algo/masonry.ts` | Shortest-column packing, viewport query, spatial keyboard neighbour |
+| Feed bridge | `features/feed/order.ts` | Facets, filters, `orderFeed` |
+| Ranking-state writes | `core/db/repo.ts` | `markSeenMany`, `markOpened`, `setKeywords`, `observeCards` |
+| Seeded modes, revision 2 | `core/db/seed.ts` | Facet tag weights; Wander tuned by measurement |
+| Wander simulation | `tests/sim/wander.ts`, `tests/wander.test.ts` | 90 days of §11's user, deterministic |
+
+### Problems found in the PRD
+
+1. **§7.1 gives MMR as O(n·k). Greedy MMR is O(n²·k)**: each of n steps rescans
+   every remaining candidate — four million scans at n = 2,000. The bound holds
+   only if each step considers a bounded pool, so it does (32 best remaining).
+2. **§7.1's `S ← S·1.4` on every view rewards massed exposure.** Five glances in
+   an afternoon would count as five spaced reviews. Growth is now scaled by
+   (1 − R) at the moment of the view, the shape FSRS uses; ×1.4 is the ceiling.
+3. **A seed stability of one day recycles the library.** A card seen once is
+   "forgotten" again in about three days and competes at staleness ≈ 1 with
+   cards unseen for a year. A view now sets S to at least 14 days.
+4. **§7.1's quality prior is a wall once staleness saturates.** In a library
+   older than a few days almost every card scores staleness ≈ 1, so a constant
+   bonus decides the order outright and the feed cycles through the same noted
+   cards. Revision 1's Wander saw **27%** of a 2,000-card library in 90 days —
+   worse than a plain shuffle. Wander now has no quality term.
+5. **§6.6's seeded modes cannot match F-7's keywords.** Build weighted `repo`,
+   `project`, `tool`; Learn weighted `article`, `paper`. F-7 asks for
+   *associative* keywords ("octopus" for a caching article), so those weights
+   matched almost nothing and three modes ranked like Wander. Cards now carry
+   derived facets (`kind:repo`, `kind:video`, `has:note`), which the seeds
+   weight first.
+6. **§7.2's "order is a pure function of (sessionSeed, filters)" is not
+   achievable as written.** The order also depends on every card's ranking
+   state, which each view changes; and greedy MMR is sequential, so page 3
+   cannot be computed without pages 1–2. The feed ranks once per epoch from a
+   snapshot, and pages are slices of it.
+
+### Wander, measured
+
+A deterministic simulation of §11's user: three sessions and five saves a week,
+40 cards looked at per session, 90 days. Coverage is §11's library-health
+metric; the bound is what any ranker could reach with that many impressions.
+
+| 2,000 cards | Coverage (bound 78%) | New saves surfaced | Adjacent cards sharing a keyword |
+|---|---|---|---|
+| Revision 1 seed (quality 0.2, jitter 0.2, S floor 1) | 27.0% | 29.6% | 3.1% |
+| True shuffle (staleness 0) | 52.4% | 35.2% | 3.8% |
+| Quality 0, jitter 0.05, floor 1 | 56.0% | 29.6% | 3.0% |
+| Floor 7 | 68.8% | 38.9% | 3.9% |
+| **Shipped: quality 0, jitter 0.05, λ 0.65, floor 14** | **76.3%** | **61.1%** | **4.3%** |
+| Floor 30 | 76.3% | 61.1% | 4.3% |
+| Shipped with λ = 1 (no MMR) | 76.6% | 50.0% | 8.3% |
+
+At 600 cards the shipped weights see 100% of the library and surface every new
+save (median 4.6 days); at 150, 100% with new saves shown within 1.5 days.
+Even quality 0.02 dropped 2,000-card coverage back to 27.7%: any constant bonus
+is a wall. MMR halves adjacent keyword sharing at a cost of 0.3 points of
+coverage.
+
+**Repeat suppression shows no measurable effect in this model**, because the
+view floor already pushes a just-seen card down. It stays: the simulation marks
+every shown card as seen, and the real feed counts a view only after a dwell, so
+cards scrolled past are covered by suppression alone.
+
+### Bugs found
+
+In earlier phases' code:
+
+1. **`overscroll-behavior-y` was set on `body`**, where it does nothing — the
+   viewport takes it from the root element. Chrome's own pull-to-refresh would
+   have fought F-17's.
+2. **`displayUrl` returned the synthetic path for durable keys.** The service
+   worker serves only the Cache API tier (ADR 0003), so a shared screenshot's
+   original would have 404ed. Latent until now: nothing called it.
+3. **The session seed was minted once, on first launch.** Every later visit
+   replayed the same shuffle until the user pulled to refresh. A session now
+   ends after 30 minutes idle.
+4. **`tsconfig.app.json` set `baseUrl`, which TypeScript 6 deprecates** (TS5101,
+   "will stop functioning in TypeScript 7.0"). The project pins 5.9.3, so CI
+   was clean, but VS Code bundles 6.0.3 and flagged the file. Reproduced with
+   the editor's own compiler API, then fixed by deleting `baseUrl` — `paths`
+   has resolved relative to the tsconfig since TypeScript 4.1 — rather than by
+   `ignoreDeprecations`, which only defers the break to 7.0.
+
+In my own work:
+
+4. **Affinity underflowed.** fast-check found weights whose squares underflow
+   to zero, so a mode with real preferences scored as having none. The norm is
+   now `Math.hypot`.
+5. **An MMR example test asserted the wrong thing.** It expected cards 0.98
+   apart in normalised score to be separated at λ = 0.65; correct MMR keeps
+   them adjacent. Diversity trades against relevance, and the test now uses
+   close scores — which is Wander's real case.
+6. **The simulation's first new-save metric was broken**: saves made in the
+   final session can never be shown, so it always read "never".
+7. **My first shuffle baseline kept the quality prior**, the very wall being
+   measured, and I claimed Wander beat a shuffle by 2×. Against a true shuffle
+   the margin is 76.3% to 52.4%.
+
+### Verified so far
+
+- 242 tests across 14 suites (was 194 across 10), plus the tuning table behind
+  `TUNE=1`. Both typecheck projects clean; biome clean.
+
+---
+
 ## 2026-09-11 — Phase 2: the image pipeline
 
 **Commit** uncommitted · **Status** complete · 194 tests passing
