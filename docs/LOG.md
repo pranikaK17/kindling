@@ -12,7 +12,7 @@ what was deliberately deferred, and any deviation from
 
 ## 2026-09-12 — Phase 3: the feed
 
-**Commits** `50b0d32` (algorithms), `8b172ef` (UI) and the browser-verification
+**Commits** `8fb4648` (algorithms), `9c07413` (UI) and the browser-verification
 commits after them · **Status** complete: 30/30 checks in Chromium on three
 consecutive runs · **ADRs** [0008](./adr/0008-ranking-deviations-and-epochs.md)
 (ranking), [0009](./adr/0009-feed-as-home-and-layout-rules.md) (home and layout)
@@ -115,7 +115,7 @@ replaces the diagnostic home (§12.1)** and **there is no library-size gate
 (§12.4)**. A gate would be a dead end for a new user, and the repeat penalty
 already keeps a small library from starving.
 
-Phase 2 was committed first, on its own, as `750e2fe`.
+Phase 2 was committed first, on its own, as `899538f`.
 
 ### Built so far
 
@@ -424,7 +424,7 @@ pair of identical hashes.
 
 ## 2026-09-11 — Phase 1: capture
 
-**Commit** `99cf628` · **Status** complete · 96 tests passing
+**Commit** `985f500` · **Status** complete · 96 tests passing
 
 Capture works end to end. `npm run dev`, open `/save`, paste a link, get a card.
 
@@ -521,7 +521,7 @@ name the rejected address — the second was worth fixing in the *code*, since a
 
 ## 2026-09-11 — Phase 0: foundations, storage, PWA platform layer
 
-**Commit** `6228524` · **Status** complete · 22 tests passing
+**Commit** `77a96fc` · **Status** complete · 22 tests passing
 
 ### Built
 
