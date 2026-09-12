@@ -3,66 +3,77 @@
 Where the project stands, and a prompt to continue in a fresh session.
 
 Keep this file current at the end of each phase: update **State**, swap the
-**Continuation prompt** for the next phase, and append to
+**Continuation prompt** for the next piece of work, and append to
 [`LOG.md`](./LOG.md).
 
 ---
 
-## State as of 2026-09-11
+## State as of 2026-09-12
 
 | | |
 |---|---|
-| Last commit | `f4dcc34` — docs. **Phase 2 is complete but uncommitted.** |
 | Phases done | 0 (foundations, storage, PWA layer), 1 (capture), 2 (image pipeline) |
-| Next | Phase 3 — the feed |
-| Tests | 194 passing across 10 suites |
-| Typecheck | clean, both projects |
-| Lint | clean |
-| Worker in Chromium | 17/17 (`npm run check:worker -- --network`, Chrome 152) |
-| Initial JS | 125.7KB gzipped / 180KB budget (51.3KB headroom) |
+| In progress | **Phase 3 — the feed.** Algorithms committed; UI committed but **not yet driven in a real browser** |
+| Tests | 249 passing across 15 suites (+1 skipped: the `TUNE=1` table) |
+| Typecheck | clean, both projects; also clean under TypeScript 6.0.3 (VS Code's) |
+| Lint / docs check | clean |
+| Worker in Chromium | 17/17 at the end of Phase 2; not re-run since |
+| Initial JS | 134.7KB gzipped / 180KB budget (45.3KB headroom); card view, view sheet, diagnostics and picker are lazy chunks |
 
-Read [`CLAUDE.md`](../CLAUDE.md) first — it holds the invariants that are not
-discoverable from any single file. Then [`LOG.md`](./LOG.md) for how the code got
-this way, and [`docs/adr/`](./adr/) for the seven recorded decisions.
+Read [`CLAUDE.md`](../CLAUDE.md) first, then the Phase 3 entry at the top of
+[`LOG.md`](./LOG.md): it records six problems found in the PRD and the
+simulation that tuned Wander.
 
-### What works
+### Phase 3: what is built
 
-- **Capture**, end to end: share target, paste, screenshot, optimistic save.
-- **Keyword-to-image.** Save text with one or two keywords and a picker offers
-  up to nine CC-licensed images that are not already in the library. One tap
-  gives the card its picture and locks it.
-- **Background enrichment.** YouTube links derive their real thumbnail, stepping
-  down the 16:9 sizes if one is missing. GitHub links get the social card. Other
-  links are upgraded to their OG image if it clears the quality bar and is not a
-  near-duplicate of a library image.
-- **Shared screenshots** get 600px grid and 1600px detail variants, ThumbHash,
-  dominant colours and a dHash, all in the worker.
-- **Durable jobs.** Closing the tab mid-job loses nothing: the lease expires and
-  the job is reclaimed on next boot. With two tabs open, one runs the queue.
-- **`npm run dev` serves `/api/*`** from the real handlers, so all of this works
-  locally.
+- **Ranking** (`core/algo/`): retrievability with FSRS-shaped growth and a
+  14-day view floor; sparse cosine affinity; pooled windowed MMR; the §7.1
+  composite with deterministic jitter; §7.2 repeat penalty. Property-tested.
+- **Geometry** (`core/algo/masonry.ts`): shortest-column packing, viewport
+  query, spatial keyboard neighbour; proven that re-packing a card below the
+  viewport moves nothing above it.
+- **Wander tuned by simulation** (`tests/sim/wander.ts`): 76.3% of a 2,000-card
+  library seen in 90 days, against a 78% bound, a true shuffle's 52.4% and the
+  old seed's 27%.
+- **Facets** (`features/feed/order.ts`) so Build/Learn/Skim can match cards at
+  all; seeded modes at revision 2, upgraded in place on boot.
+- **Repository**: `markSeenMany`, `markOpened`, `setKeywords`, `observeCards`;
+  `Card.openCount`, `Mode.seedRevision`.
+- **UI** (`features/feed/`): `FeedScreen` (home, mode bar, pull-to-refresh,
+  Shuffle button without touch, Install, empty states), `Feed` (epoch ranking,
+  hand-rolled virtualiser, dwell-based `markSeen`, roving tabindex),
+  `Tile` (ThumbHash placeholder, image fallback chain ending in a typeset card,
+  long-press title), `CardView` (native modal `<dialog>`, picker for an
+  existing card, F-6 replace with confirmation), `ViewSheet` (filters, save
+  view as mode), `ui/Diagnostics.tsx` at `/diagnostics`.
+- **Sessions**: a new shuffle seed after 30 minutes idle.
 
-### What is stubbed or missing
+### Decisions taken without asking, to confirm
 
-- **Openverse is anonymous: 200 searches/day per IP**, shared by every user of a
-  deployment. Register client credentials before real use.
-- **Rate limiting is in-memory** without `UPSTASH_REDIS_REST_URL` and
-  `UPSTASH_REDIS_REST_TOKEN`, so it is per serverless instance. Set both before
-  deploying.
-- **ThumbHash is stored but never rendered.** The feed is its consumer.
-- **No card view**, so the picker is reachable only straight after a save. There
-  is no way to pick for an existing card, and no F-6 "replace image" with
-  confirmation.
-- **Duplicate saves are fingerprinted but not surfaced** anywhere in the UI.
-- **Attribution is stored but not displayed.**
-- **No OCR handler.** `ocr` jobs are parked for a day at a time without charge.
-- **Title enrichment (F-4)** — only the OG image is used from `/api/metadata`.
-- **No export/import** (§9.4). With no sync, export *is* the backup story and
-  the PRD requires it before v1 ships.
-- **No Playwright E2E.** A CDP smoke test of the picker and enrichment passed
-  9/9 during Phase 2 but lives outside the repo, because it depends on third-party
-  hosts. The share-target and offline flows still need Playwright.
-- **Icons are generated placeholders.**
+- **§12.1: the feed replaces the diagnostic home.** There is no board grid to be
+  a sibling of. Diagnostics moved to `/diagnostics` (link in the view sheet),
+  because counts on home violate F-18.
+- **§12.4: no library-size gate.** A gate is a dead end for a new user; the
+  ranking already degrades gracefully (repeat suppression is a penalty, not a
+  filter). Empty library gets an empty state, nothing more.
+- Tall tiles clamp at 1:2 and crop from the top (deviation from F-14 for
+  scrolling screenshots only).
+- A shared screenshot counts as "chosen" for F-6, so replacing it asks first.
+
+### Not yet done or not yet verified
+
+- **No real-browser run of the feed.** Nothing about CLS, 60fps, keyboard
+  navigation, pull-to-refresh, focus return, dialogs or `markSeen` has been
+  observed in Chromium. This is the next job.
+- **Ranking cost at 2,000 cards is ~15ms on an M-series Mac in Node** (13ms of
+  it MMR). On a 4× throttled CPU that may be ~60ms at each epoch start. Measure;
+  if it matters, shrink the MMR pool or rank in a worker.
+- ADRs for Phase 3 not written: 0008 (ranking deviations and epochs), 0009
+  (feed as home, no gate, layout rules). `CLAUDE.md` and `README.md` still say
+  "the feed is not built yet".
+- Mode editing/deleting, boards UI, attribution beyond the card view.
+- Carried over: Openverse credentials, Upstash in production, OCR, F-4 title
+  enrichment, export/import (§9.4), Playwright E2E, real icons.
 
 ---
 
@@ -72,93 +83,73 @@ Paste this into a new session, from the repo root.
 
 ````text
 I'm building Kindling, a local-first visual bookmarking PWA. The spec is
-`kindling-prd (1).md` in the repo root; code cites it by section (§7.1) and
-requirement (F-9) tags.
+`kindling-prd (1).md`; code cites it by section (§7.1) and requirement (F-9).
 
-Before writing anything, read in this order:
-  1. CLAUDE.md          — invariants that span files; treat these as binding
-  2. docs/LOG.md        — what was built, what broke, what was decided
-  3. docs/HANDOFF.md    — current state and what is stubbed
-  4. docs/adr/          — the seven recorded decisions
+Read, in order: CLAUDE.md (binding invariants, including: no Claude
+co-author or "Generated with Claude Code" in any commit or PR), docs/HANDOFF.md
+(current state), the Phase 3 entry at the top of docs/LOG.md, then docs/adr/.
 
-Phases 0–2 are complete: foundations, the four-tier storage layer, the PWA
-platform layer, capture, and the image pipeline (durable job queue, image
-worker, ThumbHash, dHash with the F-9 guard, Openverse search and the candidate
-picker). 194 tests pass, both typecheck projects are clean, the worker passes
-17/17 checks in Chromium, and the build is 125.7KB gzipped against the 180KB
-§9.1 budget. Phase 2 may still be uncommitted — check `git status` first.
+Phase 3 (the feed) is mostly built and committed. Ranking, MMR, masonry and the
+Wander simulation are unit-verified; the feed UI (features/feed/*) passes
+typecheck, lint and 249 tests but has NEVER been run in a real browser. Check
+`git status` and `git log --oneline -6` first.
 
-Please build **Phase 3 — the feed** (PRD §6.5, §6.6, §7.1, §7.2, §7.3).
-Scope, roughly in dependency order:
+Finish Phase 3, in this order, verifying each step and telling me what actually
+passed:
 
-  1. Ranking as pure functions in `src/core/algo/`: retrievability
-     R(t) = exp(-t/S) and staleness; sparse cosine affinity against a mode's tag
-     weights; the §7.1 composite with deterministic jitter(seed, cardId); and
-     windowed MMR (k=8, Jaccard over tags). `mulberry32` and `hashString` already
-     exist in core/algo — reuse them.
-  2. §7.2 stable shuffle and repeat suppression: order is a pure function of
-     (sessionSeed, filters), so page 3 is reproducible; the last ~40 shown cards
-     are a score penalty, never a hard filter (`repo.recentlyShown` /
-     `pushShown` exist).
-  3. §7.3 shortest-column-first masonry packing as a pure function of card
-     aspect ratios and column width — `visualRatio` gives every card a ratio
-     before paint.
-  4. A virtualiser: absolute positioning, a position cache, only
-     viewport-intersecting cards mounted. Hand-roll it; there is 51KB of budget.
-  5. Card rendering: image cards via `displayUrl` and `/_kindling/blob/`, with
-     the ThumbHash placeholder decoded before the image loads (`thumbhash`'s
-     `thumbHashToDataURL`); quote cards via the existing `QuoteCard`.
-     Image-only by default, title on tap or long-press (F-15). No counts,
-     timestamps or badges (F-18).
-  6. Modes (F-19, F-20): the four are seeded; Wander is the default and must
-     be the best-tuned. "Save this view as a mode".
-  7. Pull-to-refresh reseeds (F-17); `reseed()` exists in core/storage/settings.
-  8. `markSeen` when a card is actually viewed. It feeds R(t) and eviction.
-  9. A card view: open the existing candidate picker for a card, and F-6's
-     explicit "replace image" with confirmation (setVisual in 'user' mode).
+  1. Write scripts/check-feed.mjs (npm run check:feed), modelled on
+     scripts/check-worker.mjs: drive Chromium over the DevTools protocol, no
+     Playwright. Run it against the PRODUCTION build (vite `preview`), not dev.
+     - Emulate a phone: 412×915, DPR 2.625, touch, CPU throttle 4×. Say plainly
+       that this approximates a mid-tier Android; it is not one.
+     - First load to create the schema and let the SW take control, then seed
+       2,000 cards with raw indexedDB (not Dexie): ~60% image cards whose grid
+       variants are real WebP blobs put in the Cache API under
+       /_kindling/blob/{key} (ThumbHash strings computed in Node with the
+       `thumbhash` package), ~40% quote cards. Fix localStorage
+       kindling:sessionSeed and kindling:sessionActiveAt so runs are repeatable.
+     - Install observers before app code (Page.addScriptToEvaluateOnNewDocument)
+       for layout-shift, longtask and LCP. Report CLS as the largest session
+       window, and fail over 0.05.
+     - Report the `kindling:rank` performance.measure duration.
+     - Scroll with Input.synthesizeScrollGesture (touch, ~20,000px). Record rAF
+       frame deltas: median, p95, share over 25ms. Record DOM node count and
+       mounted .feed-tile count at the top and at their maximum during the
+       scroll; the DOM must stay bounded.
+     - No <img> with complete && naturalWidth === 0; a card whose cache entry
+       was deleted must fall back to a typeset card (F-5).
+     - After resting ~6s, raw IndexedDB shows viewCount > 0 on the cards on
+       screen and rows in `shown`.
+     - Keyboard: Tab into the grid lands on a visible tile with :focus-visible
+       and a non-none ::after box-shadow; arrows move within and across
+       columns; Enter opens /card/{id} with dialog[open]; Escape returns to /
+       with focus back on the same tile.
+     - Touch: a tap opens the card; a 600ms press shows .feed-title
+       [data-visible=true] and does not navigate; a pull from the top changes
+       kindling:sessionSeed and the order.
+     - Modes: clicking Build sets aria-pressed and --mode-accent; the view
+       sheet saves a view as a new mode that becomes active.
+     - F-6: on a visualLocked image card, "Replace picture" shows the
+       confirmation with "Keep it" focused; Keep it changes nothing.
+     - prefers-reduced-motion: reduce makes .feed-image transitions ~0.
+     - Fail on any page exception or console error.
+     Fix whatever it finds. Expect bugs: Phase 2 had three that only a real
+     browser showed. Record each in LOG.md.
+  2. If ranking is too slow under throttling, fix it (smaller MMR pool, or
+     ranking in a worker) and re-measure.
+  3. Decide whether check:feed joins CI. Deterministic checks (CLS, DOM
+     bound, keyboard, F-5) should; frame timing in headless CI may be too noisy
+     to gate. Say which you chose and why.
+  4. Write ADR 0008 (ranking: the PRD deviations in the Phase 3 LOG entry, the
+     simulation, rank-once-per-epoch) and ADR 0009 (the feed as home per §12.1,
+     no §12.4 gate, the 1:2 tile clamp, freezing on-screen tiles on a late
+     ratio change, native <dialog>). Keep check:docs green.
+  5. Complete the Phase 3 LOG entry with verified numbers, then update
+     HANDOFF.md, CLAUDE.md (feed invariants: rank once per epoch; heights
+     only from stored ratios; Dexie rows are raw so Zod defaults do not apply
+     on read; never re-pack a tile at or above the viewport) and README.md.
+     Commit with Conventional Commits that state why.
 
-Constraints, all of which CLAUDE.md explains:
-  - Pure functions in `src/core/algo/`, property-tested with fast-check. No
-    Math.random() in ranking — pagination over a reshuffled list duplicates
-    cards.
-  - CLS < 0.05: heights come from stored ratios, never from a loaded image.
-  - §9.2: keyboard-navigable grid with roving tabindex, visible focus rings,
-    prefers-reduced-motion, alt text from the record.
-  - 60fps scroll at 2,000 cards on a mid-tier Android — measure it, do not
-    assume it.
-  - Stay under the 180KB initial-JS budget, and check that lazy modules stay
-    out of the entry chunk.
-
-Work in small verified steps: typecheck, lint and test after each piece, and
-tell me what actually passed rather than assuming. Unit tests against fakes
-missed three of Phase 2's bugs that a real-browser run caught, so drive the
-real app in Chromium before calling a piece done. When you find a problem with
-the PRD's specification, say so and record it.
-
-Keep the documentation practice going: append a dated entry to docs/LOG.md as
-work lands, write an ADR for any non-obvious decision, and update
-docs/HANDOFF.md, CLAUDE.md and README.md at the end of the phase. Use
-Conventional Commits and state *why* in the message.
-
-Open questions from PRD §12 you may need to decide (ask me if it changes the
-work materially): whether the feed replaces the board grid as home (§12.1), and
-whether to gate the feed behind a library-size threshold (§12.4).
-````
-
----
-
-## Shorter version
-
-If the full prompt is more than needed:
-
-````text
-Read CLAUDE.md, docs/LOG.md, docs/HANDOFF.md and docs/adr/ in the Kindling repo,
-then build Phase 3 (the feed) per PRD §6.5/§6.6/§7.1–7.3: ranking with R(t),
-affinity, deterministic jitter and windowed MMR; seeded shuffle with repeat
-suppression; shortest-column masonry; a hand-rolled virtualiser rendering
-ThumbHash placeholders; modes with Wander as default; pull-to-refresh; and a
-card view that opens the existing picker. Pure functions go in src/core/algo/
-with property tests. Keep under the 180KB gzipped budget and verify in Chromium,
-not only in Node. Keep LOG.md, HANDOFF.md, CLAUDE.md, README.md and the ADRs
-current.
+Keep the 180KB initial-JS budget (currently 134.7KB) and grep the entry chunk to
+confirm lazy modules stay lazy.
 ````

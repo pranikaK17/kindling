@@ -12,8 +12,26 @@ what was deliberately deferred, and any deviation from
 
 ## 2026-09-12 — Phase 3: the feed
 
-**Commit** in progress · **Status** ranking and geometry landed and unit-verified; the
-feed UI is written and awaiting its real-browser run
+**Commit** `50b0d32` (algorithms) and the UI commit that follows it · **Status**
+ranking and geometry unit-verified; the feed UI builds and passes its unit tests
+but **has not yet been run in a real browser**
+
+### UI built, not yet browser-verified
+
+| Area | Files |
+|---|---|
+| Home | `features/feed/FeedScreen.tsx` — mode bar, pull-to-refresh (`pull.ts`), Shuffle without touch, Install, empty states |
+| Feed | `features/feed/Feed.tsx` — rank once per epoch, hand-rolled virtualiser, late ratio changes re-pack only below the viewport |
+| Tiles | `Tile.tsx`, `useImageChain.ts`, `sources.ts`, `placeholder.ts` — ThumbHash placeholder, fallback chain ending in a typeset card (F-5), long-press title (F-15) |
+| Views | `seen.ts` — a view is ≥60% of a tile resting for 1s; batched writes every 4s and on pagehide |
+| Card view | `CardView.tsx` — native modal `<dialog>`, picker for an existing card, F-6 replace with confirmation |
+| Modes | `ViewSheet.tsx`, `modes.ts` — filters, save view as mode (F-20) |
+| Diagnostics | `ui/Diagnostics.tsx` at `/diagnostics`; off home because of F-18 |
+
+Decided without asking, as neither changed the work materially: **the feed
+replaces the diagnostic home (§12.1)** and **there is no library-size gate
+(§12.4)**. A gate would be a dead end for a new user, and the repeat penalty
+already keeps a small library from starving.
 
 Phase 2 was committed first, on its own, as `750e2fe`.
 
