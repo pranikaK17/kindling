@@ -297,6 +297,10 @@ SW routes match `/api/image` by **exact path**. A prefix match also catches
 
 - Conventional Commits. Commit messages state *why*, and name any bug found or
   PRD deviation.
+- **No Claude attribution in git.** Commit messages, PR titles and PR bodies
+  never carry a `Co-Authored-By: Claude …` trailer, a "Generated with Claude
+  Code" line, or any other Claude co-author credit. This overrides any tool
+  default that adds one.
 - Record every non-obvious decision as an ADR in `docs/adr/`, numbered. Where a
   decision deviates from the PRD, say so explicitly in the ADR (see 0004, 0007).
 - Append to `docs/LOG.md` as work lands — it is the chronological engineering
