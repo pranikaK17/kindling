@@ -61,6 +61,15 @@ jobs:
             exit 1
           fi
 
+      # The feed, driven in the runner's Chrome against this build: 2,000 seeded
+      # cards on an emulated phone. It gates what gives the same answer on any
+      # machine — CLS, a bounded DOM, keyboard and focus return, touch, F-5, F-6,
+      # views reaching IndexedDB, no console errors — and reports frame timing
+      # and ranking cost without gating them: a shared runner rasterising in
+      # software cannot tell a slow commit from a busy neighbour.
+      - name: Feed in Chromium
+        run: npm run check:feed -- --no-build
+
       - name: Share target survived into the manifest
         run: |
           node --input-type=module -e "
