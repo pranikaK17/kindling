@@ -40,6 +40,13 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      # Node has no OffscreenCanvas, so the image worker's real decode, encode
+      # and hash path (§7.7) — and whether dHash survives real resampling,
+      # which F-9 depends on — runs in the runner's preinstalled Chrome.
+      # Offline checks only: CI does not depend on third-party hosts.
+      - name: Image worker in Chromium
+        run: npm run check:worker
+
       - name: Build
         run: npm run build
 

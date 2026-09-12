@@ -1,5 +1,6 @@
 import { db } from '@/core/db/db';
 import { newId } from '@/core/db/ids';
+import { jobs } from '@/core/db/jobs';
 import { LIVE } from '@/core/db/models';
 import { repo } from '@/core/db/repo';
 import { draftFromInbox, draftFromText } from '@/features/capture/draft';
@@ -11,7 +12,7 @@ import {
   parseUrl,
   youtubeId,
 } from '@/features/capture/infer';
-import { claimNextJob, findDuplicate, saveCard } from '@/features/capture/save';
+import { findDuplicate, saveCard } from '@/features/capture/save';
 import { contrastRatio, inkFor, meetsAA, relativeLuminance } from '@/features/visual/contrast';
 import { YOUTUBE_RATIO, altFor, resolveVisual, youtubeThumbUrl } from '@/features/visual/ladder';
 import { buildQuoteVisual, selectTemplate, truncateQuote } from '@/features/visual/quote';
@@ -386,14 +387,13 @@ describe('optimistic save', () => {
   it('claims queued jobs through the compound index, oldest first', async () => {
     await saveCard({ draft: draftFromText('https://example.com/post') });
 
-    const job = await claimNextJob();
+    const job = await jobs.claimNext();
     expect(job?.state).toBe('running');
     expect(job?.attempts).toBe(1);
 
-    // Claimed jobs are not handed out twice.
-    expect(await claimNextJob()).toBeNull();
+    // Claimed jobs are leased, so they are not handed out twice.
+    expect(await jobs.claimNext()).toBeNull();
   });
-
   it('records the mutation in the outbox (ADR 0002)', async () => {
     const result = await saveCard({ draft: draftFromText('https://example.com/post') });
     const entries = await db.outbox.toArray();

@@ -1,6 +1,5 @@
 import { db } from '@/core/db/db';
 import { deleteBlob } from './blobs';
-import { variantKey } from './keys';
 
 /**
  * Quota management (§7.8).
@@ -106,7 +105,9 @@ export async function evictIfNeeded(): Promise<{ evicted: number; freed: number 
     const detail = card.visual.variants.detail;
     if (!detail) continue;
 
-    await deleteBlob(variantKey(card.id, 'detail'));
+    // The stored key, not a reconstructed one: variant keys carry a per-image
+    // tag (features/visual/pipeline.ts), so `cardId/detail` names nothing.
+    await deleteBlob(detail.key);
     await db.cards.update(card.id, {
       visual: { ...card.visual, variants: { ...card.visual.variants, detail: null } },
       updatedAt: Date.now(),

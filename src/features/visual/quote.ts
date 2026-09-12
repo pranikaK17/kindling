@@ -1,3 +1,4 @@
+import { hashString } from '@/core/algo/hash';
 import { type QuoteTemplate, TEMPLATE_RATIO, type Visual } from '@/core/db/models';
 import { contrastRatio, inkFor, meetsAA } from './contrast';
 
@@ -39,15 +40,9 @@ export function selectTemplate(text: string): QuoteTemplate {
   return 'mark';
 }
 
-/** FNV-1a. Small, fast, and stable across platforms — which matters for F-6. */
-export function hashString(s: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i += 1) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return h >>> 0;
-}
+// Lives in core/algo now that retry jitter needs it too; re-exported so the
+// visual code keeps one import site.
+export { hashString };
 
 /**
  * Grounds for quote cards. Deliberately saturated and dark-leaning: these cards

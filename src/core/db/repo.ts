@@ -1,6 +1,14 @@
 import { type KindlingDB, db } from './db';
 import { newId } from './ids';
-import { type Board, Card, type Id, LIVE, type Mode, type OutboxEntry } from './models';
+import {
+  type Board,
+  Card,
+  type Id,
+  LIVE,
+  type Mode,
+  type OutboxEntry,
+  type Visual,
+} from './models';
 
 /**
  * The storage seam.
@@ -18,6 +26,40 @@ import { type Board, Card, type Id, LIVE, type Mode, type OutboxEntry } from './
  * It is a narrow interface on purpose. Exposing Dexie's query builder here
  * would leak the engine straight back through the seam.
  */
+
+/**
+ * Who is writing a visual, which decides whether the write may land.
+ *
+ *  user    The candidate picker (F-8) or an explicit replace (F-6). Always
+ *          applies, and locks the card.
+ *  auto    Enrichment choosing a *different* image — an OG image, a YouTube
+ *          fallback thumbnail. Refused once the card is locked.
+ *  derive  Derived data — variants, ThumbHash, colours, dHash — for the *same*
+ *          image. Allowed on a locked card, since it does not change which
+ *          image the card is; refused if the image changed underneath it.
+ *
+ * The check runs inside the write transaction. Enrichment reads a card, spends
+ * seconds on the network and in the worker, then writes, and the user can pick
+ * an image in that window. Checking before the transaction would let the stale
+ * enrichment land on top of the user's choice — the one thing F-6 forbids.
+ */
+export type VisualWriteMode = 'user' | 'auto' | 'derive';
+
+export interface VisualChange {
+  visual: Visual;
+  dhash: string | null;
+  mode: VisualWriteMode;
+}
+
+export type VisualWriteResult = 'applied' | 'locked' | 'image-changed' | 'missing';
+
+/** Which image a visual *is*, independent of anything derived from it. */
+export function visualIdentity(visual: Visual): string {
+  return visual.kind === 'quote'
+    ? `quote:${visual.template}:${visual.text}`
+    : `image:${visual.source}:${visual.originalKey ?? ''}:${visual.remoteUrl ?? ''}`;
+}
+
 export interface Repository {
   // Cards
   getCard(id: Id): Promise<Card | undefined>;
@@ -32,6 +74,9 @@ export interface Repository {
 
   /** §7.1 step 1: record a view and grow the card's stability. */
   markSeen(id: Id, at?: number): Promise<void>;
+
+  /** The only write path for a card's visual, so F-6 is enforced in one place. */
+  setVisual(id: Id, change: VisualChange): Promise<VisualWriteResult>;
 
   // Boards & modes
   allBoards(): Promise<Board[]>;
@@ -121,6 +166,29 @@ export class DexieRepository implements Repository {
         stability: growStability(card.stability),
         updatedAt: at,
       });
+    });
+  }
+
+  async setVisual(id: Id, { visual, dhash, mode }: VisualChange): Promise<VisualWriteResult> {
+    const { cards, outbox } = this.database;
+    return this.database.transaction('rw', cards, outbox, async () => {
+      const card = await cards.get(id);
+      if (!card || card.deletedAt !== LIVE) return 'missing';
+      if (mode === 'auto' && card.visualLocked) return 'locked';
+      if (mode === 'derive' && visualIdentity(card.visual) !== visualIdentity(visual)) {
+        return 'image-changed';
+      }
+
+      const next = Card.parse({
+        ...card,
+        visual,
+        dhash,
+        visualLocked: mode === 'user' ? true : card.visualLocked,
+        updatedAt: Date.now(),
+      });
+      await cards.put(next);
+      await this.enqueueOutbox('cards', id, 'put');
+      return 'applied';
     });
   }
 

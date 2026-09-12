@@ -4,27 +4,30 @@ A browsable, visual memory for the things you save. Local-first, single-user,
 offline-capable. See [`kindling-prd (1).md`](./kindling-prd%20%281%29.md) for the
 product spec; this README covers how the code is put together.
 
-**Status: Phase 1 complete** — foundations, storage layer, the PWA platform
-layer, and capture. You can save things; there is no feed yet.
+**Status: Phase 2 complete** — foundations, storage, the PWA platform layer,
+capture, and the image pipeline. You can save things and give them pictures;
+there is no feed yet.
 
 ## Run it
 
 ```bash
 npm install
-npm run dev        # service worker is enabled in dev, so the SW paths are testable
+npm run dev        # SW enabled, and /api/* served from the real handlers
 ```
 
 ```bash
-npm run typecheck  # both projects: app (DOM) and api (server-only, no DOM)
-npm run lint       # biome
-npm test           # vitest: 96 tests, against fake-indexeddb
-npm run build      # tsc -b && vite build
+npm run typecheck     # both projects: app (DOM) and api (server-only, no DOM)
+npm run lint          # biome
+npm test              # vitest: 194 tests, against fake-indexeddb
+npm run build         # tsc -b && vite build
+npm run check:worker  # the image worker in real Chromium
+npm run check:docs    # links resolve, every ADR referenced
 ```
 
 The dev shell renders a diagnostic panel rather than the feed: which storage
 tier is live, whether a persistence grant was given, whether the share target is
-actually registered. All of that is invisible in normal operation and expensive
-to debug after the fact.
+actually registered, and how many pipeline jobs are pending or failed. All of
+that is invisible in normal operation and expensive to debug after the fact.
 
 ## One codebase, two delivery contexts
 
@@ -45,7 +48,8 @@ installed and none when browsing, so a UA string cannot answer the question.
 The rule the code enforces: **degrade the path, not the product.** No capability
 gap removes a job-to-be-done. Without a share target the user pastes instead of
 tapping (F-2 exists precisely as that fallback); they never lose the ability to
-save.
+save. Without OffscreenCanvas the image pipeline waits, and every card keeps the
+valid visual it was saved with.
 
 ## Storage
 
@@ -78,21 +82,23 @@ Feature-sliced, not layer-sliced.
 ```
 src/
   core/
-    db/         Dexie schema + migrations, Zod models, repository seam
+    db/         Dexie schema + migrations, Zod models, repository + job-queue seams
     storage/    blob tiering, quota/eviction, localStorage tier
     platform/   capability detection, install prompt, boot sequence
-    algo/       pure functions — ranking, MMR, dHash, BM25   (Phase 3–4)
-    workers/    image, OCR, index                            (Phase 2)
+    algo/       pure functions — dHash, k-means, ThumbHash, F-9 selection, backoff
+    jobs/       the persistent job runner
+    workers/    the image worker and its Comlink client
   features/
     capture/    share-target + paste parsing, type inference, optimistic save
-    visual/     resolution ladder, quote-card templates, WCAG contrast
+    visual/     ladder, quote cards, pipeline handlers, image search, the picker
     feed/ search/ boards/ modes/                          (Phase 3–4)
   ui/
   sw.ts         service worker — share target + blob resolution
 api/
   metadata.ts   OG scraper (F-4)
   image.ts      image proxy (§9.3)
-  _lib/         SSRF guard, IP classifier, OG parser, rate limiter
+  images.ts     keyword image search (§6.3)
+  _lib/         SSRF guard, IP classifier, OG parser, rate limiter, search providers
 ```
 
 `core/algo/` holds no I/O and no framework imports. Everything in it is a pure
@@ -120,6 +126,8 @@ migration rather than a rewrite — see
 - [0003 — Two-tier blob storage behind one synthetic URL](./docs/adr/0003-two-tier-blob-storage.md)
 - [0004 — Vite SPA, not Next.js](./docs/adr/0004-vite-spa-not-nextjs.md) *(deviates from PRD §8)*
 - [0005 — SSRF defence at connect time](./docs/adr/0005-ssrf-defence-at-connect-time.md)
+- [0006 — A persistent job queue with leases](./docs/adr/0006-persistent-job-queue-with-leases.md)
+- [0007 — Keyword search is a picker, not an automatic rung](./docs/adr/0007-keyword-search-is-a-picker.md) *(deviates from PRD §6.2, §6.3, F-8; answers §12.5)*
 
 ## Capture
 
@@ -137,29 +145,50 @@ in `text` and leaves `url` empty, others send `"Title https://link"` as one
 blob — so the URL is taken from whichever field actually has one rather than
 trusting the parameter names.
 
-`canonicalUrl` gives duplicate detection before the image pipeline exists: it
-strips tracking parameters and collapses every YouTube surface
-(`youtu.be`, `/shorts/`, `m.`, `?si=`) to one identity. It is property-tested
-for idempotence, which caught two real bugs.
+`canonicalUrl` gives duplicate detection before any image is fetched: it strips
+tracking parameters and collapses every YouTube surface (`youtu.be`,
+`/shorts/`, `m.`, `?si=`) to one identity. It is property-tested for
+idempotence, which caught two real bugs.
 
 ## The visual ladder
 
 F-5 says a card without a visual cannot exist, so `resolveVisual` is total. The
-rungs split by whether they need the network, and that split is what makes the
-300ms save budget achievable:
+card is saved on whatever rung is available without the network — a held image,
+YouTube, GitHub, or a typeset quote card — so it is visible within the 300ms
+budget. Everything better happens afterwards:
 
-- **Synchronous** (1–3, 6–7): a held image, YouTube, GitHub, or a typeset quote
-  card. Dimensions are known a priori or read locally, so these resolve inside
-  the save transaction.
-- **Deferred** (4–5): an OG image or keyword search needs a round trip *and* a
-  decode before its aspect ratio is known, and a visual without real dimensions
-  means layout shift (§7.3). The card saves on a synchronous rung and a job
-  upgrades it — but only while `visualLocked` is false, which is how background
-  enrichment never overwrites a choice the user actually made (F-6).
+| Rung | How it is reached |
+|---|---|
+| 1, 7 — shared image, upload | `derive-variants` job: variants, ThumbHash, colours, dHash |
+| 2 — YouTube | `enrich` job verifies `maxresdefault`, stepping down the 16:9 sizes |
+| 3 — GitHub | `enrich` job fetches the social card |
+| 4 — OG image | `enrich` job, if it clears the quality bar and is not already in the library |
+| 5 — keyword search | **the picker**, opened after saving with keywords — never a job |
+| 6 — typeset quote card | terminal; cannot fail |
+
+A visual changes only through `Repository.setVisual`, which checks the card's
+lock inside the write transaction. Background work can upgrade a placeholder,
+but never a picture the user chose (F-6) — including one they chose while that
+work was in flight.
 
 All three YouTube thumbnail candidates are 16:9. The PRD's `hqdefault` fallback
 is 4:3, and swapping ratios after the grid is packed is a layout shift against
 a CLS budget of 0.05.
+
+## The image pipeline
+
+Saved work lives in a persistent job queue, so closing the tab loses nothing: a
+claimed job holds a two-minute lease, and a lease that expires with no result is
+reclaimed on the next boot. The runner stays on the main thread and hands decode,
+resize, encode and hashing to a worker. With several tabs open, a Web Lock
+elects one to run the queue. See
+[ADR 0006](./docs/adr/0006-persistent-job-queue-with-leases.md).
+
+Keyword search intersects two keywords first, because that is where the strange,
+specific images are (F-7). Candidates are fingerprinted with dHash in the worker,
+and anything already in the library, or already offered, is excluded (F-9) —
+the rule that keeps "octopus" from producing the same picture on every card. See
+[ADR 0007](./docs/adr/0007-keyword-search-is-a-picker.md).
 
 ## Security
 
@@ -167,12 +196,13 @@ The scraper is the only meaningful attack surface (§9.3), and the control that
 actually stops SSRF is a custom socket `lookup` hook that validates at **connect
 time** — validate-then-fetch re-resolves the hostname and is defeated by DNS
 rebinding. See [ADR 0005](./docs/adr/0005-ssrf-defence-at-connect-time.md).
+Image search goes through the same guard, even though its host is fixed.
 
 `tests/ssrf.test.ts` reads as an attacker's checklist; the integration suite
 stands up a real server on loopback and asserts we refuse to connect to it.
 
 ## Next
 
-Phase 2 — the image pipeline: keyword image search and the candidate picker
-(F-7/F-8), the worker, ThumbHash, and dHash dedup with the convergence guard
-(F-9).
+Phase 3 — the feed: ranking by retrievability and affinity, a seeded shuffle
+with repeat suppression, windowed MMR, shortest-column masonry, a virtualiser
+with ThumbHash placeholders, and modes.

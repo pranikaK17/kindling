@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Kindling — image worker check</title>
+  </head>
+  <body>
+    <!--
+      The image worker in a real browser. Node has no OffscreenCanvas, so this
+      is the only place the decode → resize → encode → hash path runs for real.
+      Driven by scripts/check-worker.mjs, which reads window.__result.
+    -->
+    <pre id="out">running…</pre>
+    <script type="module">
+      import { hammingDistance } from '/src/core/algo/dhash.ts';
+      import { imageProcessor } from '/src/core/workers/image-client.ts';
+
+      const checks = [];
+      const check = (name, pass, detail) => checks.push({ name, pass: Boolean(pass), detail });
+
+      /**
+       * A deterministic scene of irregular, contrasting blocks, so its hash has
+       * mixed bits. The first version used a smooth gradient, which hashes to
+       * nearly all ones — trivially invariant under scaling, and so no evidence
+       * that F-9 survives real resampling at all.
+       */
+      function scene(width, height, variant = 0) {
+        const canvas = new OffscreenCanvas(width, height);
+        const g = canvas.getContext('2d');
+        const rand = (i) => (((Math.sin(i * 12.9898 + variant * 78.233) * 43758.5453) % 1) + 1) % 1;
+        g.fillStyle = variant ? '#0b3d91' : '#f2c14e';
+        g.fillRect(0, 0, width, height);
+        for (let i = 0; i < 60; i += 1) {
+          const tone = Math.floor(rand(i) * 255);
+          g.fillStyle = `rgb(${tone},${Math.floor(rand(i + 100) * 255)},${255 - tone})`;
+          g.fillRect(
+            rand(i + 200) * width,
+            rand(i + 300) * height,
+            (0.08 + rand(i + 400) * 0.25) * width,
+            (0.08 + rand(i + 500) * 0.25) * height,
+          );
+        }
+        return canvas;
+      }
+
+      const ones = (hex) => [...BigInt(`0x${hex}`).toString(2)].filter((b) => b === '1').length;
+
+      const blobOf = (canvas, type = 'image/png', quality) => canvas.convertToBlob({ type, quality });
+      const size = (v) => v && `${v.width}x${v.height}`;
+
+      try {
+        const p = await imageProcessor();
+
+        const result = await p.process({ kind: 'blob', blob: await blobOf(scene(1200, 800)) });
+        check('decodes and derives', result.ok, result.ok ? undefined : result);
+
+        if (result.ok) {
+          const { image } = result;
+          check('grid variant 600x400', size(image.grid) === '600x400', size(image.grid));
+          check('detail variant 1200x800', size(image.detail) === '1200x800', size(image.detail));
+          check('encoded as a storable format', ['image/avif', 'image/webp', 'image/jpeg'].includes(image.grid.mime), image.grid.mime);
+          const decoded = await createImageBitmap(image.grid.blob);
+          check('grid variant decodes back to its size', decoded.width === 600 && decoded.height === 400, `${image.grid.blob.size} bytes`);
+          check('ThumbHash fits the record', image.thumbhash.length > 0 && image.thumbhash.length <= 64, image.thumbhash);
+          check('dHash is 16 hex', /^[0-9a-f]{16}$/.test(image.dhash), image.dhash);
+          check('the test image hashes to mixed bits, so the checks below mean something', ones(image.dhash) >= 16 && ones(image.dhash) <= 48, `${ones(image.dhash)} of 64 bits set`);
+          check('three dominant colours', image.dominant?.length === 3, image.dominant);
+
+          // F-9 is only viable if real canvas scaling and real recompression
+          // keep a copy within the near-duplicate threshold — and a different
+          // picture outside it. Node cannot test this; the property tests
+          // cover only exact integer scaling.
+          const small = await p.fingerprint({ kind: 'blob', blob: await blobOf(scene(300, 200)) });
+          const dSmall = small.ok ? hammingDistance(small.dhash, image.dhash) : 64;
+          check('dHash survives a 4x downscale (F-9)', dSmall < 10, `distance ${dSmall}`);
+
+          const odd = await p.fingerprint({ kind: 'blob', blob: await blobOf(scene(517, 345)) });
+          const dOdd = odd.ok ? hammingDistance(odd.dhash, image.dhash) : 64;
+          check('dHash survives a non-integer downscale to 517x345 (F-9)', dOdd < 10, `distance ${dOdd}`);
+
+          const jpeg = await p.fingerprint({ kind: 'blob', blob: await blobOf(scene(1200, 800), 'image/jpeg', 0.4) });
+          const dJpeg = jpeg.ok ? hammingDistance(jpeg.dhash, image.dhash) : 64;
+          check('dHash survives JPEG recompression at q=0.4 (F-9)', dJpeg < 10, `distance ${dJpeg}`);
+
+          const other = await p.fingerprint({ kind: 'blob', blob: await blobOf(scene(1200, 800, 1)) });
+          const dOther = other.ok ? hammingDistance(other.dhash, image.dhash) : 0;
+          check('a different picture is not a near-duplicate', dOther >= 10, `distance ${dOther}`);
+        }
+
+        const tall = await p.process({ kind: 'blob', blob: await blobOf(scene(1080, 6000)) });
+        check(
+          'a tall screenshot is capped by height',
+          tall.ok && tall.image.grid.height === 1800 && tall.image.detail?.height === 4800,
+          tall.ok ? [size(tall.image.grid), size(tall.image.detail)] : tall,
+        );
+
+        const bad = await p.process({ kind: 'blob', blob: new Blob(['not an image'], { type: 'image/png' }) });
+        check('undecodable bytes are reported, not thrown', !bad.ok && bad.reason === 'undecodable', bad);
+
+        if (new URLSearchParams(location.search).has('network')) {
+          const proxied = (u) => `/api/image?url=${encodeURIComponent(u)}`;
+          const remote = await p.fingerprint({ kind: 'url', url: proxied('https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg') });
+          check('fetches through /api/image and decodes', remote.ok && remote.width === 320, remote);
+
+          const missing = await p.process({ kind: 'url', url: proxied('https://i.ytimg.com/vi/aaaaaaaaaaa/maxresdefault.jpg') });
+          check('a missing thumbnail surfaces as an HTTP failure, not an image', !missing.ok && missing.reason === 'http', missing);
+        }
+      } catch (error) {
+        check('harness', false, String(error?.stack ?? error));
+      }
+
+      window.__result = checks;
+      document.getElementById('out').textContent = JSON.stringify(checks, null, 2);
+    </script>
+  </body>
+</html>

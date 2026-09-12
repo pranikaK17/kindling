@@ -150,6 +150,11 @@ export interface GetOptions {
   maxBytes?: number;
   /** Stop reading as soon as this appears — used to bail after </head>. */
   stopAt?: string;
+  /**
+   * Replaces both the total deadline and the per-socket timeout. For a known
+   * slow upstream only: an uncached Openverse search takes 7–9s to answer.
+   */
+  timeoutMs?: number;
 }
 
 /**
@@ -176,7 +181,7 @@ function hop(
       {
         method: 'GET',
         lookup: guardedLookup,
-        timeout: Math.min(LIMITS.perSocketTimeoutMs, remaining),
+        timeout: Math.min(opts.timeoutMs ?? LIMITS.perSocketTimeoutMs, remaining),
         headers: {
           Accept: opts.accept,
           // Identify honestly. A spoofed browser UA to bypass bot protection
@@ -298,7 +303,7 @@ function readCapped(
  * each hop is re-validated from scratch.
  */
 export async function safeGet(raw: string, opts: GetOptions): Promise<SafeResponse> {
-  const deadline = Date.now() + LIMITS.totalTimeoutMs;
+  const deadline = Date.now() + (opts.timeoutMs ?? LIMITS.totalTimeoutMs);
   let url = validateUrl(raw);
   const seen = new Set<string>([url.toString()]);
 

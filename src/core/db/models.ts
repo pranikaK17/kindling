@@ -119,6 +119,17 @@ const ImageVisual = z.object({
   /** k-means (k=3) dominant colours, for placeholder tint and board palette. */
   dominant: z.array(HexColor).length(3),
   alt: z.string(), // §9.2: derived from title + keywords at save time
+  /**
+   * Credit line for a CC-licensed search result (§6.3); null for every other
+   * source.
+   *
+   * The PRD calls Openverse "no attribution friction". That is true of the API
+   * (no key) but not of the licences: CC BY and BY-SA, most of its index,
+   * require attribution whenever the work is shared, and the §9.4 export is a
+   * copy leaving the device. It is stored at pick time because it cannot be
+   * reconstructed later from a URL. Defaulted, so Phase 1 rows still parse.
+   */
+  attribution: z.string().max(1000).nullable().default(null),
 });
 
 const QuoteVisual = z.object({
@@ -243,15 +254,24 @@ export type Mode = z.infer<typeof Mode>;
 
 // ─── Job queue (§7.7) ────────────────────────────────────────────────────────
 
+/**
+ * `thumbhash` and `dhash` remain only so rows queued by Phase 1 still parse.
+ * Phase 2 derives both in the same worker pass as the variants — one decode,
+ * not three — so the runner treats them as aliases of `derive-variants` and
+ * nothing enqueues them any more. Removing them would strand those rows.
+ */
 export const JobKind = z.enum(['derive-variants', 'thumbhash', 'dhash', 'ocr', 'enrich']);
 export type JobKind = z.infer<typeof JobKind>;
 
+/** `done` is unused: completed jobs are deleted (see core/db/jobs.ts). */
 export const JobState = z.enum(['pending', 'running', 'done', 'failed']);
 export type JobState = z.infer<typeof JobState>;
 
 /**
  * Persisted so worker pipeline work survives a tab close and resumes on next
- * boot (§7.7). `runAfter` carries exponential backoff for retries.
+ * boot (§7.7). `runAfter` is overloaded by state: for `pending` it is when the
+ * backoff expires; for `running` it is when the lease expires, after which
+ * another runner may reclaim the job.
  */
 export const Job = z.object({
   id: Id,

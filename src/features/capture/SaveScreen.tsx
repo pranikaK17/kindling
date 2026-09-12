@@ -1,10 +1,16 @@
-import type { InboxItem } from '@/core/db/models';
+import type { Id, InboxItem } from '@/core/db/models';
 import { getBlob } from '@/core/storage/blobs';
 import { QuoteCard } from '@/features/visual/QuoteCard';
-import { proxiedUrl, resolveVisual } from '@/features/visual/ladder';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { offersPicker, proxiedUrl, resolveVisual } from '@/features/visual/ladder';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { type CaptureDraft, draftFromInbox, draftFromText, draftRefs } from './draft';
 import { saveCard } from './save';
+
+/**
+ * Lazy: image search, the worker client and the pipeline load when the picker
+ * opens, so none of it is paid for by the capture path's first paint (§9.1).
+ */
+const CandidatePicker = lazy(() => import('@/features/visual/CandidatePicker'));
 
 /**
  * The save sheet (F-1 / F-2 / F-3).
@@ -21,6 +27,8 @@ import { saveCard } from './save';
 type Status =
   | { state: 'idle' }
   | { state: 'saving' }
+  /** Saved on a typeset placeholder; rung 5 is offered, not assigned (F-8). */
+  | { state: 'picking'; cardId: Id; keywords: readonly string[] }
   | { state: 'saved'; title: string; rung: number; duplicate: boolean }
   | { state: 'error'; message: string };
 
@@ -108,15 +116,23 @@ export function SaveScreen({
         keywords: splitKeywords(keywords),
         ...(sharedImage ? { image: sharedImage } : {}),
       });
+      setText('');
+      setKeywords('');
+      setSharedImage(null);
+
+      // The card already exists and is visible — the picker upgrades it, it
+      // does not gate the save (§9.1: save → visible in 300ms).
+      if (offersPicker(result.card.visual, result.card.keywords)) {
+        setStatus({ state: 'picking', cardId: result.card.id, keywords: result.card.keywords });
+        return;
+      }
+
       setStatus({
         state: 'saved',
         title: result.card.title,
         rung: result.rung,
         duplicate: result.duplicateOf !== null,
       });
-      setText('');
-      setKeywords('');
-      setSharedImage(null);
       onSaved();
     } catch (error) {
       setStatus({
@@ -124,6 +140,16 @@ export function SaveScreen({
         message: error instanceof Error ? error.message : 'Could not save that.',
       });
     }
+  }
+
+  if (status.state === 'picking') {
+    return (
+      <Suspense
+        fallback={<output className="block p-6 text-sm opacity-60">Opening image search…</output>}
+      >
+        <CandidatePicker cardId={status.cardId} keywords={status.keywords} onDone={onSaved} />
+      </Suspense>
+    );
   }
 
   return (

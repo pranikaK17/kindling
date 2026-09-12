@@ -10,25 +10,27 @@ feed rather than a list. `kindling-prd (1).md` is the specification and is
 referenced throughout the code by section (`§7.1`) and requirement (`F-9`) tags.
 When a comment cites a tag, that tag is the source of truth for intent.
 
-Phases 0 and 1 are complete (foundations, storage, PWA platform layer, capture).
-The feed, search, and the image pipeline are not built yet.
+Phases 0–2 are complete: foundations, storage, the PWA platform layer, capture,
+and the image pipeline. The feed and search are not built yet.
 
 ## Commands
 
 ```bash
-npm run dev              # Vite dev server; service worker is enabled in dev
+npm run dev              # Vite dev server; SW enabled, and /api/* served from the real handlers
 npm run build            # tsc -b && vite build (also emits dist/sw.js)
 npm run typecheck        # BOTH projects — see "Two TypeScript projects" below
 npm run lint             # biome check
 npm run lint:fix         # biome check --write
 npm test                 # vitest run — all suites
 npm run test:watch
+npm run check:docs       # links resolve, every ADR referenced, numbering gapless
+npm run check:worker     # the image worker in real Chromium (add -- --network for /api/image)
 ```
 
 Single test file or single test:
 
 ```bash
-npx vitest run tests/capture.test.ts
+npx vitest run tests/pipeline.test.ts
 npx vitest run -t 'refuses to fetch loopback by IP'
 ```
 
@@ -38,6 +40,11 @@ and CI fails the build on it):
 ```bash
 npm run build && cat dist/assets/index-*.js | gzip -9 | wc -c
 ```
+
+Anything heavy — the job runner, the image worker, Comlink, the picker, image
+search — is reached only through dynamic `import()`. After adding a feature,
+grep the entry chunk to confirm a lazy module has not been pulled in by a
+static import (the Phase 2 LOG entry shows how).
 
 ## Two TypeScript projects
 
@@ -49,6 +56,9 @@ npm run build && cat dist/assets/index-*.js | gzip -9 | wc -c
   `document` or `localStorage` in a route handler must be a type error rather
   than a production crash. Never add DOM to this project to make an error go
   away — fix the handler.
+
+`api/_lib/imagesearch.ts` and `ogparse.ts` are imported by the client too (the
+wire contracts are shared). Keep them free of Node and DOM APIs.
 
 Both projects run `strict`, `noUncheckedIndexedAccess` and
 `exactOptionalPropertyTypes`. The last one means an optional property must be
@@ -91,19 +101,25 @@ deliberately does not read IndexedDB**: a second Dexie connection competes for
 API tier only; the page falls back to a tracked `blob:` URL for durable bytes
 (`displayUrl` in `core/storage/blobs.ts`). Full reasoning in ADR 0003.
 
+**Variant keys are unique per image** — `{cardId}/grid-{tag}`, where the tag
+hashes the image's identity. Never reconstruct a key from a card id; read it
+from `visual.variants`. Fixed keys let a refused enrichment overwrite the bytes
+of an image the user had just picked, and they break the Cache API rule that a
+key's bytes never change. Pipeline cleanup must never delete `originalKey`.
+
 Eviction reuses the feed's own `lastSeenAt` rather than tracking blob access —
 which would mean a write per grid image on the hot scroll path.
 
 ### The repository seam
 
-Nothing above `core/db/repo.ts` imports Dexie. Feature code uses the
-`Repository` interface. This is what makes the deferred v2 sync a migration
-rather than a rewrite, and it is narrow on purpose — exposing Dexie's query
-builder through it would leak the engine straight back.
+Nothing above `core/db/repo.ts` or `core/db/jobs.ts` imports Dexie. Feature code
+uses the `Repository` and `JobQueue` interfaces. This is what makes the deferred
+v2 sync a migration rather than a rewrite, and they are narrow on purpose —
+exposing Dexie's query builder would leak the engine straight back.
 
 ### Schema invariants
 
-These three are easy to break and expensive to discover:
+These are easy to break and expensive to discover:
 
 1. **`deletedAt` is `number`, `0` (`LIVE`) means live — never `null`.**
    IndexedDB omits a record from an index entirely when the indexed field is
@@ -116,25 +132,38 @@ These three are easy to break and expensive to discover:
 3. **A shipped `db.version(n).stores({...})` block is never edited.** Users hold
    data at every previously shipped version. Add a new `version(n+1)` block.
    Adding a *non-indexed* field needs no version bump, but give it a Zod
-   `.default()` so old rows still parse.
+   `.default()` so old rows still parse (`visualLocked`, `attribution`).
+4. **Enum values are never removed.** `JobKind` still carries `thumbhash` and
+   `dhash`, which Phase 2 made aliases of `derive-variants`; rows queued by
+   Phase 1 must still parse.
+5. **Dexie's `between()` excludes its upper bound by default.** Pass
+   `true, true` when "due at or before now" is meant.
 
 ### Visual resolution
 
 `features/visual/ladder.ts` implements §6.2. F-5 makes it **total** — every path
 terminates in a valid visual, and rung 6 (a typeset quote card) cannot fail.
-Two rules hold it together:
+Rules that hold it together:
 
 - **Dimensions are mandatory and known before paint.** Masonry heights come
   from stored aspect ratios (§7.3); a visual without real `width`/`height`
-  means cumulative layout shift against a CLS budget of 0.05. This is why rungs
-  4–5 (OG image, keyword search) are deferred to a job rather than resolved on
-  the save path — their ratio is unknown until decoded.
-- **`visualLocked` gates every automatic path.** F-6 makes a visual immutable
-  because the image *is* the card's identity, but §9.1 wants the card visible in
-  300ms with enrichment async — so the first visual is often a fallback the user
-  never saw. Any auto-resolution or enrichment code must refuse to touch a card
-  with `visualLocked: true`. Only the candidate picker (F-8) or an explicit
-  replace sets it.
+  means cumulative layout shift against a CLS budget of 0.05. That is why
+  rungs needing a decode never resolve on the save path.
+- **`Repository.setVisual` is the only way to change a visual**, and it takes a
+  mode: `user` (the picker, or an explicit replace — always applies, locks the
+  card), `auto` (enrichment choosing a *different* image — refused on a locked
+  card), or `derive` (variants and hashes for the *same* image — allowed on a
+  locked card, refused if the image changed). **The lock is checked inside the
+  write transaction.** Enrichment reads a card, spends seconds on the network,
+  then writes; a check made before that would let it overwrite a pick made in
+  between. Never write `card.visual` through `putCard` from pipeline code.
+- **Rung 5 is a picker, never a job.** F-8 forbids assigning a search result
+  without the user's tap. Enrichment covers rungs 2–4; the save sheet opens the
+  picker over a typeset placeholder when keywords exist (`offersPicker`). See
+  ADR 0007.
+- **Rung 4 and search candidates must clear the §12.5 quality bar**
+  (`features/visual/quality.ts`) and the F-9 guard. A rung 4 image near a
+  library image is declined — sites reuse one default OG image everywhere.
 
 Visual selection must be **deterministic** — template, ground colour and seed
 all derive from a stable `hashString` of the content, never `Math.random()`.
@@ -146,15 +175,53 @@ The same rule will apply to the feed: §7.1 specifies deterministic
 over a reshuffled list duplicates items across pages. Do not reach for
 `Math.random()` anywhere in ranking or visual resolution.
 
-### `core/algo/` (not yet populated)
+### The image pipeline (§7.7)
 
-Reserved for pure functions — ranking, MMR, dHash, BM25. No I/O, no framework
-imports, property-tested with `fast-check`. Keep it that way; it is what makes
-the interesting parts of this codebase reviewable.
+ADR 0006 has the full reasoning. The load-bearing rules:
+
+- **The queue uses leases.** A claimed job is `running` with `runAfter` as its
+  lease expiry, and an expired lease is claimable again. There is no boot-time
+  recovery sweep: with two tabs open, a sweep resets a job another tab is
+  running. Consequently **every handler must be idempotent.**
+- **The runner is on the main thread; the compute is in the worker.** Do not
+  open Dexie inside a worker, for the same reason the SW does not.
+- **The worker returns outcome unions, never throws** across the boundary.
+  Error classes do not survive structured clone.
+- **Classify failures by what a retry would achieve:** network and 5xx retry
+  with backoff; 4xx and undecodable bytes fail; offline, HTTP 429 and
+  not-yet-handled kinds are *deferred* with the attempt refunded. A 429 retried
+  with backoff lands inside the same rate-limit window and burns every attempt.
+- **The runner is started by a dynamic import after boot** (`features/visual/
+  start.ts`). Without OffscreenCanvas it does not start; jobs wait, and every
+  card already has a valid visual.
+
+### `core/algo/`
+
+Pure functions: dHash, k-means, ThumbHash encoding, variant geometry, retry
+backoff, the F-9 selector, `mulberry32`, `hashString` — and ranking, MMR and
+BM25 as later phases land. No I/O, no framework imports, property-tested with
+`fast-check` in `tests/algo.test.ts`. Keep it that way; it is what makes the
+interesting parts of this codebase reviewable.
+
+dHash is compared as two uint32 halves, not a BigInt — measured 143× faster on
+a 2,000-hash scan. The final 9×8 reduction is an exact area average in pure
+code; do not replace it with a single canvas `drawImage`, which aliases.
+
+### Testing what Node cannot run
+
+Pipeline decisions are tested in Node against a fake worker
+(`tests/pipeline.test.ts`). The worker itself — OffscreenCanvas, encoder
+support, whether dHash survives real resampling — runs only in a browser, so
+`npm run check:worker` drives Chromium over the DevTools protocol, and CI runs
+it. Three Phase 2 bugs were invisible to the faked tests and caught only by
+driving the real app in Chrome: a 406 from Openverse, a search timeout, and the
+limiter throttling the picker. Do the same before calling a network-facing
+feature done.
 
 ## Security — `api/`
 
-`api/` holds the only two server routes and **no user data**, which §8 makes an
+`api/` holds three routes — `metadata.ts` (the scraper), `image.ts` (the proxy)
+and `images.ts` (keyword search) — and **no user data**, which §8 makes an
 architectural guarantee rather than a policy. Do not add storage there.
 
 The metadata scraper is the only meaningful attack surface (§9.3). The control
@@ -163,8 +230,9 @@ that actually stops SSRF is the custom socket `lookup` hook in
 re-resolves the hostname and is defeated by DNS rebinding, so:
 
 - Never replace the `node:http` + `lookup` approach with `fetch`/`undici` —
-  they do not expose the hook, and the hook is the control.
-- Both routes must stay on the **Node runtime**. Edge has no DNS.
+  they do not expose the hook, and the hook is the control. The search route
+  uses it too, even though its host is fixed: one outbound path to audit.
+- All routes must stay on the **Node runtime**. Edge has no DNS.
 - Redirects are followed manually and re-validated per hop. Automatic following
   redirects straight to the cloud metadata endpoint.
 - `BlockedRequestError` has two messages. `reason` is for server logs and may
@@ -173,17 +241,30 @@ re-resolves the hostname and is defeated by DNS rebinding, so:
 - SVG is excluded from the image proxy allowlist. It can carry `<script>`, and
   proxying makes it same-origin — stored XSS against the origin holding the
   whole library.
+- **The content-type allowlist is the gate; `Accept` is only a preference.** The
+  proxy sends a browser-style `Accept` because Openverse answers an image-only
+  list with 406.
+- **A non-2xx upstream is never served as a success.** An error body cached as
+  `immutable` is permanent.
+- Per-call `timeoutMs` exists for known-slow upstreams only (search: 15s).
 
-Everything scraped is Zod-parsed before it can reach IndexedDB.
+Everything scraped or searched is Zod-parsed before it can reach IndexedDB, and
+parsed again on the client, because the SW replays cached responses. URLs are
+validated as http(s): `z.string().url()` accepts `javascript:`.
 `tests/ssrf.test.ts` is written as an attacker's checklist;
 `tests/ssrf.integration.test.ts` stands up a real loopback server and asserts
 we refuse to connect, which is the only way to verify the hook itself.
 
+**Construct the rate limiter at module scope, never inside a handler.** Phase 1
+built it per request, so the in-memory fallback started every call with an
+empty counter and limited nothing. Limits are per route, because one picker
+session proxies ~70 images while one scrape is one request.
+
 The rate limiter fails **open** by design — it is abuse prevention, not an
 authorisation control, and a Redis blip must not stop the user saving. The SSRF
 guard is independent and never fails open. Set `UPSTASH_REDIS_REST_URL` and
-`UPSTASH_REDIS_REST_TOKEN` in production; without them the in-memory limiter
-limits nothing across serverless instances.
+`UPSTASH_REDIS_REST_TOKEN` in production; without them each serverless instance
+limits independently.
 
 ## PWA and website are one build
 
@@ -209,13 +290,18 @@ screenshots are the primary LinkedIn path (F-3). That forces:
   (bundle size, and no second connection). `boot()` drains it read-and-delete in
   one transaction so two tabs cannot both claim a share.
 
+SW routes match `/api/image` by **exact path**. A prefix match also catches
+`/api/images` and would cache search results forever.
+
 ## Conventions
 
 - Conventional Commits. Commit messages state *why*, and name any bug found or
   PRD deviation.
 - Record every non-obvious decision as an ADR in `docs/adr/`, numbered. Where a
-  decision deviates from the PRD, say so explicitly in the ADR (see 0004).
+  decision deviates from the PRD, say so explicitly in the ADR (see 0004, 0007).
 - Append to `docs/LOG.md` as work lands — it is the chronological engineering
   log and the handoff surface between sessions.
 - Comments explain *why*, and cite the PRD tag. Do not add comments that restate
   the code.
+- A block comment must not contain `*/` — including inside backticks, as in a
+  MIME wildcard.

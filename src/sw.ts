@@ -61,9 +61,15 @@ registerRoute(
 /**
  * Cache-first with an LRU ceiling. These are proxied through our own origin
  * (§9.3) so we are not leaking the user's browsing to third-party image hosts.
+ *
+ * Matched on the exact path, not `destination === 'image'` plus a prefix. The
+ * image worker fetches these too (destination `''`) to hash candidates, and
+ * without its hits in this cache every picker tile would download twice. And
+ * a prefix match on `/api/image` also matches `/api/images`, which would cache
+ * search results forever.
  */
 registerRoute(
-  ({ url, request }) => request.destination === 'image' && url.pathname.startsWith('/api/image'),
+  ({ url }) => url.origin === self.location.origin && url.pathname === '/api/image',
   new CacheFirst({
     cacheName: 'kindling-remote-images-v1',
     plugins: [

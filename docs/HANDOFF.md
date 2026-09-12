@@ -12,39 +12,57 @@ Keep this file current at the end of each phase: update **State**, swap the
 
 | | |
 |---|---|
-| Last commit | `99cf628` — Phase 1 capture |
-| Phases done | 0 (foundations, storage, PWA layer), 1 (capture) |
-| Next | Phase 2 — the image pipeline |
-| Tests | 96 passing across 5 suites |
+| Last commit | `f4dcc34` — docs. **Phase 2 is complete but uncommitted.** |
+| Phases done | 0 (foundations, storage, PWA layer), 1 (capture), 2 (image pipeline) |
+| Next | Phase 3 — the feed |
+| Tests | 194 passing across 10 suites |
 | Typecheck | clean, both projects |
 | Lint | clean |
-| Initial JS | 127.9KB gzipped / 180KB budget (55KB headroom) |
+| Worker in Chromium | 17/17 (`npm run check:worker -- --network`, Chrome 152) |
+| Initial JS | 125.7KB gzipped / 180KB budget (51.3KB headroom) |
 
 Read [`CLAUDE.md`](../CLAUDE.md) first — it holds the invariants that are not
 discoverable from any single file. Then [`LOG.md`](./LOG.md) for how the code got
-this way, and [`docs/adr/`](./adr/) for the five recorded decisions.
+this way, and [`docs/adr/`](./adr/) for the seven recorded decisions.
 
 ### What works
 
-Capture, end to end. `npm run dev` → `/save` → paste a link → a card is written
-with a visual, keywords become tags, enrichment jobs are queued.
+- **Capture**, end to end: share target, paste, screenshot, optimistic save.
+- **Keyword-to-image.** Save text with one or two keywords and a picker offers
+  up to nine CC-licensed images that are not already in the library. One tap
+  gives the card its picture and locks it.
+- **Background enrichment.** YouTube links derive their real thumbnail, stepping
+  down the 16:9 sizes if one is missing. GitHub links get the social card. Other
+  links are upgraded to their OG image if it clears the quality bar and is not a
+  near-duplicate of a library image.
+- **Shared screenshots** get 600px grid and 1600px detail variants, ThumbHash,
+  dominant colours and a dHash, all in the worker.
+- **Durable jobs.** Closing the tab mid-job loses nothing: the lease expires and
+  the job is reclaimed on next boot. With two tabs open, one runs the queue.
+- **`npm run dev` serves `/api/*`** from the real handlers, so all of this works
+  locally.
 
 ### What is stubbed or missing
 
-- **No job worker.** `claimNextJob` is implemented and tested, but nothing
-  consumes it, so queued jobs sit in `pending` forever. Phase 2's first task.
-- **Ladder rungs 4 and 5 are unreachable.** `/api/metadata` exists and is
-  guarded, but nothing calls it yet; keyword image search does not exist.
-- **`PENDING_THUMBHASH` / `PENDING_DOMINANT`** in `features/visual/ladder.ts`
-  are placeholders. Real values need a decoded bitmap, so they need the worker.
-- **`Variant.bytes` is always `0`** until the worker creates real variants.
-- **Rate limiting is in-memory.** Set `UPSTASH_REDIS_REST_URL` and
-  `UPSTASH_REDIS_REST_TOKEN` before deploying, or it limits nothing across
-  serverless instances.
-- **Icons are generated placeholders** — right dimensions, no design.
+- **Openverse is anonymous: 200 searches/day per IP**, shared by every user of a
+  deployment. Register client credentials before real use.
+- **Rate limiting is in-memory** without `UPSTASH_REDIS_REST_URL` and
+  `UPSTASH_REDIS_REST_TOKEN`, so it is per serverless instance. Set both before
+  deploying.
+- **ThumbHash is stored but never rendered.** The feed is its consumer.
+- **No card view**, so the picker is reachable only straight after a save. There
+  is no way to pick for an existing card, and no F-6 "replace image" with
+  confirmation.
+- **Duplicate saves are fingerprinted but not surfaced** anywhere in the UI.
+- **Attribution is stored but not displayed.**
+- **No OCR handler.** `ocr` jobs are parked for a day at a time without charge.
+- **Title enrichment (F-4)** — only the OG image is used from `/api/metadata`.
 - **No export/import** (§9.4). With no sync, export *is* the backup story and
   the PRD requires it before v1 ships.
-- **No E2E tests.** The share-target and offline flows are what need Playwright.
+- **No Playwright E2E.** A CDP smoke test of the picker and enrichment passed
+  9/9 during Phase 2 but lives outside the repo, because it depends on third-party
+  hosts. The share-target and offline flows still need Playwright.
+- **Icons are generated placeholders.**
 
 ---
 
@@ -61,67 +79,70 @@ Before writing anything, read in this order:
   1. CLAUDE.md          — invariants that span files; treat these as binding
   2. docs/LOG.md        — what was built, what broke, what was decided
   3. docs/HANDOFF.md    — current state and what is stubbed
-  4. docs/adr/          — the five recorded decisions
+  4. docs/adr/          — the seven recorded decisions
 
-Phases 0 and 1 are complete: foundations, the four-tier storage layer, the PWA
-platform layer, and capture (share target, paste, screenshot, optimistic save,
-SSRF-guarded scraper). 96 tests pass, both typecheck projects are clean, and the
-build is 127.9KB gzipped against the 180KB §9.1 budget.
+Phases 0–2 are complete: foundations, the four-tier storage layer, the PWA
+platform layer, capture, and the image pipeline (durable job queue, image
+worker, ThumbHash, dHash with the F-9 guard, Openverse search and the candidate
+picker). 194 tests pass, both typecheck projects are clean, the worker passes
+17/17 checks in Chromium, and the build is 125.7KB gzipped against the 180KB
+§9.1 budget. Phase 2 may still be uncommitted — check `git status` first.
 
-Please build **Phase 2 — the image pipeline** (PRD §6.3, §7.3, §7.4, §7.7).
+Please build **Phase 3 — the feed** (PRD §6.5, §6.6, §7.1, §7.2, §7.3).
 Scope, roughly in dependency order:
 
-  1. A durable job worker that consumes `claimNextJob` from
-     `features/capture/save.ts`. Jobs must survive a tab close and resume on
-     next boot (§7.7), with exponential backoff via `runAfter` and a retry cap.
-     Use Comlink so worker calls are typed rather than postMessage plumbing.
-  2. The image worker (§7.7), all off the main thread: decode with
-     `createImageBitmap`, resize to a 600px grid variant and a 1600px detail
-     variant with `OffscreenCanvas`, encode WebP at quality 0.82 with AVIF
-     behind a capability check, and store each variant through the existing
-     tiered blob layer.
-  3. ThumbHash generation (§7.3) and k-means (k=3) dominant colour, replacing
-     the `PENDING_THUMBHASH` / `PENDING_DOMINANT` placeholders. Fill in the real
-     `Variant.bytes`.
-  4. dHash, 64-bit, as specified in §7.4 — 9x8 greyscale, row-wise adjacent
-     pixel comparison, Hamming distance < 10 for a near-duplicate. Note that
-     the record stores 16 hex chars, not a BigInt (see LOG.md for why);
-     widen to BigInt only inside the comparison loop.
-  5. Keyword image search (§6.3): an `/api/images` route proxying Openverse,
-     behind a provider interface so Unsplash/Pexels can slot in for v2. Reuse
-     the existing SSRF guard and rate limiter in `api/_lib/`.
-  6. The candidate picker: exactly 6-9 candidates, one tap to choose, never
-     auto-assigned (F-8). Choosing sets `visualLocked: true`.
-  7. The F-9 convergence guard — exclude candidates already visually present in
-     the library, by perceptual hash. This is the requirement that keeps the
-     grid from degrading into wallpaper, so it matters more than it looks.
-  8. Wire ladder rungs 4 (OG image via the existing `/api/metadata`) and 5
-     (keyword search) so enrichment actually upgrades placeholder visuals.
+  1. Ranking as pure functions in `src/core/algo/`: retrievability
+     R(t) = exp(-t/S) and staleness; sparse cosine affinity against a mode's tag
+     weights; the §7.1 composite with deterministic jitter(seed, cardId); and
+     windowed MMR (k=8, Jaccard over tags). `mulberry32` and `hashString` already
+     exist in core/algo — reuse them.
+  2. §7.2 stable shuffle and repeat suppression: order is a pure function of
+     (sessionSeed, filters), so page 3 is reproducible; the last ~40 shown cards
+     are a score penalty, never a hard filter (`repo.recentlyShown` /
+     `pushShown` exist).
+  3. §7.3 shortest-column-first masonry packing as a pure function of card
+     aspect ratios and column width — `visualRatio` gives every card a ratio
+     before paint.
+  4. A virtualiser: absolute positioning, a position cache, only
+     viewport-intersecting cards mounted. Hand-roll it; there is 51KB of budget.
+  5. Card rendering: image cards via `displayUrl` and `/_kindling/blob/`, with
+     the ThumbHash placeholder decoded before the image loads (`thumbhash`'s
+     `thumbHashToDataURL`); quote cards via the existing `QuoteCard`.
+     Image-only by default, title on tap or long-press (F-15). No counts,
+     timestamps or badges (F-18).
+  6. Modes (F-19, F-20): the four are seeded; Wander is the default and must
+     be the best-tuned. "Save this view as a mode".
+  7. Pull-to-refresh reseeds (F-17); `reseed()` exists in core/storage/settings.
+  8. `markSeen` when a card is actually viewed. It feeds R(t) and eviction.
+  9. A card view: open the existing candidate picker for a card, and F-6's
+     explicit "replace image" with confirmation (setVisual in 'user' mode).
 
 Constraints, all of which CLAUDE.md explains:
-  - Put the pure functions (dHash, Hamming, k-means, ThumbHash encode) in
-    `src/core/algo/` with no I/O and no framework imports, and property-test
-    them with fast-check.
-  - Any automatic enrichment must refuse to touch a card with
-    `visualLocked: true`.
-  - A visual must never be stored without real intrinsic dimensions.
-  - Nothing above `core/db/repo.ts` may import Dexie.
-  - Stay under the 180KB gzipped initial-JS budget — the worker and tesseract.js
-    must be lazily loaded, not in the entry chunk.
+  - Pure functions in `src/core/algo/`, property-tested with fast-check. No
+    Math.random() in ranking — pagination over a reshuffled list duplicates
+    cards.
+  - CLS < 0.05: heights come from stored ratios, never from a loaded image.
+  - §9.2: keyboard-navigable grid with roving tabindex, visible focus rings,
+    prefers-reduced-motion, alt text from the record.
+  - 60fps scroll at 2,000 cards on a mid-tier Android — measure it, do not
+    assume it.
+  - Stay under the 180KB initial-JS budget, and check that lazy modules stay
+    out of the entry chunk.
 
 Work in small verified steps: typecheck, lint and test after each piece, and
-tell me what actually passed rather than assuming. When you find a problem with
-the PRD's specification — Phase 0 and 1 turned up four — say so and record it.
+tell me what actually passed rather than assuming. Unit tests against fakes
+missed three of Phase 2's bugs that a real-browser run caught, so drive the
+real app in Chromium before calling a piece done. When you find a problem with
+the PRD's specification, say so and record it.
 
-Please keep the documentation practice going: append a dated entry to
-docs/LOG.md as work lands, write an ADR for any non-obvious decision, and update
-docs/HANDOFF.md and CLAUDE.md at the end of the phase. Use Conventional Commits
-and state *why* in the message.
+Keep the documentation practice going: append a dated entry to docs/LOG.md as
+work lands, write an ADR for any non-obvious decision, and update
+docs/HANDOFF.md, CLAUDE.md and README.md at the end of the phase. Use
+Conventional Commits and state *why* in the message.
 
 Open questions from PRD §12 you may need to decide (ask me if it changes the
-work materially): whether the photographic and typographic registers can share
-one grid (§12.3), and the minimum quality bar for image-search results before
-falling through to a quote card (§12.5).
+work materially): whether the feed replaces the board grid as home (§12.1), and
+whether to gate the feed behind a library-size threshold (§12.4).
 ````
 
 ---
@@ -132,10 +153,12 @@ If the full prompt is more than needed:
 
 ````text
 Read CLAUDE.md, docs/LOG.md, docs/HANDOFF.md and docs/adr/ in the Kindling repo,
-then build Phase 2 (the image pipeline) per PRD §6.3/§7.3/§7.4/§7.7: job worker,
-image worker with OffscreenCanvas variants, ThumbHash, dHash dedup with the F-9
-convergence guard, Openverse keyword search with the candidate picker, and wire
-ladder rungs 4-5. Pure functions go in src/core/algo/ with property tests. Keep
-under the 180KB gzipped budget. Verify each step and keep LOG.md, HANDOFF.md and
-the ADRs current.
+then build Phase 3 (the feed) per PRD §6.5/§6.6/§7.1–7.3: ranking with R(t),
+affinity, deterministic jitter and windowed MMR; seeded shuffle with repeat
+suppression; shortest-column masonry; a hand-rolled virtualiser rendering
+ThumbHash placeholders; modes with Wander as default; pull-to-refresh; and a
+card view that opens the existing picker. Pure functions go in src/core/algo/
+with property tests. Keep under the 180KB gzipped budget and verify in Chromium,
+not only in Node. Keep LOG.md, HANDOFF.md, CLAUDE.md, README.md and the ADRs
+current.
 ````

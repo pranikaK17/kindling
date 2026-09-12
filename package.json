@@ -15,9 +15,11 @@
     "lint:fix": "biome check --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check:docs": "node scripts/check-docs.mjs"
+    "check:docs": "node scripts/check-docs.mjs",
+    "check:worker": "node scripts/check-worker.mjs"
   },
   "dependencies": {
+    "comlink": "^4.4.2",
     "dexie": "^4.0.10",
     "dexie-react-hooks": "^1.1.7",
     "react": "^19.0.0",

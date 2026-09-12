@@ -112,10 +112,22 @@ export class UpstashRateLimiter implements RateLimiter {
   }
 }
 
-export function createRateLimiter(env: Record<string, string | undefined>): RateLimiter {
+/**
+ * `max` is per route, because the routes are not alike: one scrape is one
+ * request, but one picker session proxies twenty-odd thumbnails through
+ * /api/image. A single shared ceiling either throttles the picker or leaves
+ * the scraper effectively unlimited.
+ */
+export function createRateLimiter(
+  env: Record<string, string | undefined>,
+  max = MAX_PER_WINDOW,
+  windowMs = WINDOW_MS,
+): RateLimiter {
   const url = env.UPSTASH_REDIS_REST_URL;
   const token = env.UPSTASH_REDIS_REST_TOKEN;
-  return url && token ? new UpstashRateLimiter(url, token) : new MemoryRateLimiter();
+  return url && token
+    ? new UpstashRateLimiter(url, token, max, windowMs)
+    : new MemoryRateLimiter(max, windowMs);
 }
 
 /**

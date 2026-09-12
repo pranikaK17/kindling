@@ -1,3 +1,5 @@
+import { jobs } from '@/core/db/jobs';
+import type { JobState } from '@/core/db/models';
 import { type BootResult, boot } from '@/core/platform/boot';
 import { capturePaths } from '@/core/platform/capabilities';
 import { canInstall, onInstallAvailability, promptInstall } from '@/core/platform/install';
@@ -15,18 +17,33 @@ import { useCallback, useEffect, useState } from 'react';
  */
 export function App() {
   const [state, setState] = useState<BootResult | null>(null);
+  const [jobCounts, setJobCounts] = useState<Record<JobState, number> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [installable, setInstallable] = useState(canInstall());
   const { path, navigate } = useRoute();
 
   const refresh = useCallback(() => {
-    boot().then(setState, (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+    boot().then(
+      (result) => {
+        setState(result);
+        void jobs.counts().then(setJobCounts);
+      },
+      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+    );
   }, []);
 
   useEffect(() => {
     refresh();
     return onInstallAvailability(setInstallable);
   }, [refresh]);
+
+  // §7.7: start the job runner once the database is open. A dynamic import, so
+  // the runner, the handlers and the worker client are not initial JS (§9.1).
+  const booted = state !== null;
+  useEffect(() => {
+    if (!booted) return;
+    void import('@/features/visual/start').then((m) => m.startPipeline());
+  }, [booted]);
 
   if (error) {
     return (
@@ -116,9 +133,20 @@ export function App() {
         />
       </Panel>
 
-      <Panel title="Pipeline prerequisites">
-        <Row label="OffscreenCanvas (§7.7)" value={caps.offscreenCanvas} />
-        <Row label="WebP encode (§7.7)" value={caps.webp} />
+      <Panel title="Image pipeline (§7.7)">
+        <Row
+          label="Worker available"
+          value={caps.offscreenCanvas}
+          hint={caps.offscreenCanvas ? 'OffscreenCanvas' : 'jobs wait for a capable browser'}
+        />
+        <Row label="WebP encode" value={caps.webp} />
+        {jobCounts && (
+          <>
+            <Row label="Jobs pending" value={String(jobCounts.pending)} />
+            <Row label="Jobs running" value={String(jobCounts.running)} />
+            <Row label="Jobs failed" value={String(jobCounts.failed)} />
+          </>
+        )}
         <Row label="Reduced motion (§9.2)" value={caps.reducedMotion} />
       </Panel>
 

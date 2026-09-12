@@ -1,6 +1,6 @@
-import { db } from '@/core/db/db';
 import { newId } from '@/core/db/ids';
-import { type Card, type Id, type Job, type JobKind, LIVE } from '@/core/db/models';
+import { jobs } from '@/core/db/jobs';
+import { type Card, type Id, type JobKind, LIVE } from '@/core/db/models';
 import { normalise, repo, seedStability } from '@/core/db/repo';
 import { onFirstSave } from '@/core/platform/boot';
 import { putBlob } from '@/core/storage/blobs';
@@ -44,9 +44,10 @@ export interface SaveInput {
 /**
  * Find an existing card with the same canonical URL.
  *
- * This runs before the perceptual hash can (§7.4 needs the image pipeline), and
- * catches the most common duplicate by far: the same link shared twice from
- * different surfaces, differing only in tracking parameters.
+ * This catches the most common duplicate by far — the same link shared twice
+ * from different surfaces, differing only in tracking parameters — before any
+ * network work. The perceptual hash (§7.4) catches the rest once the image
+ * pipeline has run.
  */
 export async function findDuplicate(url: string | null): Promise<Id | null> {
   if (!url) return null;
@@ -54,9 +55,7 @@ export async function findDuplicate(url: string | null): Promise<Id | null> {
   if (!parsed) return null;
 
   const canonical = canonicalUrl(parsed);
-  const matches = await db.cards.where('deletedAt').equals(LIVE).toArray();
-
-  for (const card of matches) {
+  for (const card of await repo.allCards()) {
     if (!card.url) continue;
     const other = parseUrl(card.url);
     if (other && canonicalUrl(other) === canonical) return card.id;
@@ -152,54 +151,21 @@ async function queueEnrichment(
   const kinds: JobKind[] = [];
 
   if (flags.hasImage) {
-    // Resize to the grid and detail variants, then fingerprint and hash them.
-    kinds.push('derive-variants', 'thumbhash', 'dhash');
+    // One worker pass produces the variants, ThumbHash, colours and dHash.
+    kinds.push('derive-variants');
     // F-3: OCR shared screenshots so a LinkedIn post becomes findable without
-    // the user typing anything — the primary path for a site that blocks
-    // scraping.
+    // typing. No handler exists until OCR lands; the runner parks these
+    // without charging an attempt, so today's screenshots are indexed then.
     kinds.push('ocr');
   }
+  // Rung 5 (keyword search) is deliberately not a job: F-8 forbids assigning a
+  // search result without the user's tap. See ADR 0007.
   if (flags.enrichable && flags.hasUrl) kinds.push('enrich');
 
-  if (kinds.length === 0) return kinds;
-
-  const now = Date.now();
-  const jobs: Job[] = kinds.map((kind, i) => ({
-    id: newId(),
-    kind,
-    cardId,
-    state: 'pending',
-    payload: {},
-    attempts: 0,
-    lastError: null,
-    createdAt: now,
-    // Stagger slightly so the worker drains them in a sensible order rather
-    // than racing on identical timestamps.
-    runAfter: now + i,
-  }));
-
   try {
-    await db.jobs.bulkPut(jobs);
+    return await jobs.enqueue(cardId, kinds);
   } catch {
     // A failed enqueue costs image quality and searchability, not the card.
     return [];
   }
-  return kinds;
-}
-
-/**
- * Claim the next runnable job — the query the compound [state+runAfter] index
- * exists for. The worker loop that consumes this arrives in Phase 2.
- */
-export async function claimNextJob(now = Date.now()): Promise<Job | null> {
-  return db.transaction('rw', db.jobs, async () => {
-    const job = await db.jobs
-      .where('[state+runAfter]')
-      .between(['pending', 0], ['pending', now], true, true)
-      .first();
-
-    if (!job) return null;
-    await db.jobs.update(job.id, { state: 'running', attempts: job.attempts + 1 });
-    return { ...job, state: 'running' as const, attempts: job.attempts + 1 };
-  });
 }

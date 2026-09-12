@@ -65,6 +65,9 @@ const YT_THUMBS = [
  */
 export const YOUTUBE_RATIO = 16 / 9;
 
+/** How many sizes enrichment may step down through before giving up. */
+export const YOUTUBE_THUMB_COUNT = YT_THUMBS.length;
+
 export function youtubeThumbUrl(videoId: string, index = 0): string {
   const thumb = YT_THUMBS[Math.min(index, YT_THUMBS.length - 1)] ?? YT_THUMBS[0];
   return `https://i.ytimg.com/vi/${videoId}/${thumb.name}.jpg`;
@@ -120,6 +123,7 @@ export function resolveVisual(draft: VisualDraft): Resolution {
         thumbhash: PENDING_THUMBHASH,
         dominant: PENDING_DOMINANT,
         alt,
+        attribution: null,
       },
     };
   }
@@ -142,6 +146,7 @@ export function resolveVisual(draft: VisualDraft): Resolution {
         thumbhash: PENDING_THUMBHASH,
         dominant: PENDING_DOMINANT,
         alt,
+        attribution: null,
       },
     };
   }
@@ -165,6 +170,7 @@ export function resolveVisual(draft: VisualDraft): Resolution {
         thumbhash: PENDING_THUMBHASH,
         dominant: PENDING_DOMINANT,
         alt,
+        attribution: null,
       },
     };
   }
@@ -188,6 +194,18 @@ export function resolveVisual(draft: VisualDraft): Resolution {
     }),
   };
 }
+
+/**
+ * Whether to open the candidate picker (F-8) after a save.
+ *
+ * Rung 5 is offered, never assigned: search results reach a card only through
+ * the user's tap. It is offered over a typeset placeholder, because that is the
+ * card whose visual the user has not yet seen an image for, and only with
+ * keywords to search on. A YouTube or GitHub card already has a recognisable
+ * picture, and interrupting that save would cost the ten-second capture (§4).
+ */
+export const offersPicker = (visual: Visual, keywords: readonly string[]): boolean =>
+  visual.kind === 'quote' && keywords.length > 0;
 
 /**
  * Placeholders until the Phase 2 image worker computes the real values.

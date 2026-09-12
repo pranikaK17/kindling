@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { extractMetadata } from './_lib/ogparse';
-import { clientIp, createRateLimiter } from './_lib/ratelimit';
-import { BlockedRequestError, safeGet } from './_lib/ssrf';
+import { type RateLimiter, clientIp, createRateLimiter } from './_lib/ratelimit';
+import { BlockedRequestError, type GetOptions, type SafeResponse, safeGet } from './_lib/ssrf';
 
 /**
  * GET /api/metadata?url=... — F-4 metadata enrichment.
@@ -34,49 +34,66 @@ const json = (body: unknown, status: number, headers: Record<string, string> = {
     headers: { 'Content-Type': 'application/json; charset=utf-8', ...headers },
   });
 
-export default async function handler(request: Request): Promise<Response> {
-  if (request.method !== 'GET') {
-    return json({ error: 'Method not allowed' }, 405, { Allow: 'GET' });
-  }
+export interface MetadataDeps {
+  get: (url: string, opts: GetOptions) => Promise<SafeResponse>;
+  limiter: RateLimiter;
+}
 
-  const parsed = Query.safeParse(Object.fromEntries(new URL(request.url).searchParams.entries()));
-  if (!parsed.success) return json({ error: 'A `url` query parameter is required.' }, 400);
-
-  const limiter = createRateLimiter(process.env);
-  const limit = await limiter.check(clientIp(request.headers));
-  if (!limit.allowed) {
-    return json({ error: 'Too many requests. Try again shortly.' }, 429, {
-      'Retry-After': String(Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000))),
-    });
-  }
-
-  try {
-    const response = await safeGet(parsed.data.url, {
-      accept: 'text/html,application/xhtml+xml',
-      allowedContentTypes: ALLOWED_CONTENT_TYPES,
-      // Everything we need is in the head, so stop as soon as it closes rather
-      // than streaming a multi-megabyte article body we will discard.
-      stopAt: '</head>',
-    });
-
-    const metadata = extractMetadata(response.bytes.toString('utf8'), response.url);
-
-    return json(metadata, 200, {
-      // The scrape cache is shared and keyed on the URL. Public because the
-      // response contains nothing user-specific — that is the whole design.
-      'Cache-Control': 'public, s-maxage=86400, stale-while-revalidate=604800',
-      'X-RateLimit-Remaining': String(limit.remaining),
-    });
-  } catch (error) {
-    if (error instanceof BlockedRequestError) {
-      // Log the real reason; return only the sanitised message. The difference
-      // between "connection refused" and "timed out" on an internal host is a
-      // port-scanning oracle, and a blind SSRF is still an SSRF.
-      console.warn('[metadata] blocked:', error.reason);
-      return json({ error: error.publicMessage }, 400);
+export function createMetadataHandler({ get, limiter }: MetadataDeps) {
+  return async function handler(request: Request): Promise<Response> {
+    if (request.method !== 'GET') {
+      return json({ error: 'Method not allowed' }, 405, { Allow: 'GET' });
     }
 
-    console.error('[metadata] unexpected:', error);
-    return json({ error: 'Could not read that page.' }, 502);
-  }
+    const parsed = Query.safeParse(Object.fromEntries(new URL(request.url).searchParams.entries()));
+    if (!parsed.success) return json({ error: 'A `url` query parameter is required.' }, 400);
+
+    const limit = await limiter.check(clientIp(request.headers));
+    if (!limit.allowed) {
+      return json({ error: 'Too many requests. Try again shortly.' }, 429, {
+        'Retry-After': String(Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000))),
+      });
+    }
+
+    try {
+      const response = await get(parsed.data.url, {
+        accept: 'text/html,application/xhtml+xml',
+        allowedContentTypes: ALLOWED_CONTENT_TYPES,
+        // Everything we need is in the head, so stop as soon as it closes rather
+        // than streaming a multi-megabyte article body we will discard.
+        stopAt: '</head>',
+      });
+
+      // An error page's <head> describes the error page. Its og:image is
+      // usually the site-wide default, which would become this card's visual.
+      if (response.status < 200 || response.status >= 300) {
+        return json({ error: 'That page returned an error.' }, 502, {
+          'Cache-Control': 'no-store',
+        });
+      }
+
+      const metadata = extractMetadata(response.bytes.toString('utf8'), response.url);
+
+      return json(metadata, 200, {
+        // The scrape cache is shared and keyed on the URL. Public because the
+        // response contains nothing user-specific — that is the whole design.
+        'Cache-Control': 'public, s-maxage=86400, stale-while-revalidate=604800',
+        'X-RateLimit-Remaining': String(limit.remaining),
+      });
+    } catch (error) {
+      if (error instanceof BlockedRequestError) {
+        // Log the real reason; return only the sanitised message. The difference
+        // between "connection refused" and "timed out" on an internal host is a
+        // port-scanning oracle, and a blind SSRF is still an SSRF.
+        console.warn('[metadata] blocked:', error.reason);
+        return json({ error: error.publicMessage }, 400);
+      }
+
+      console.error('[metadata] unexpected:', error);
+      return json({ error: 'Could not read that page.' }, 502);
+    }
+  };
 }
+
+// One limiter per instance, not per request — see api/image.ts.
+export default createMetadataHandler({ get: safeGet, limiter: createRateLimiter(process.env) });
