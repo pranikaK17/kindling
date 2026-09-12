@@ -88,6 +88,9 @@ Phases 0–3 are complete and verified in Chromium. Phase 4 is search (§6.7,
 §7.5). Build it in this order, verifying each step and telling me what actually
 passed:
 
+  0. check:feed has never run in CI (Ubuntu, the runner's Chrome, --no-sandbox).
+     Ask me before pushing; once pushed, confirm the "Feed in Chromium" step
+     passes and fix anything environment-specific before starting search.
   1. Read §6.7 and §7.5 and list where they are ambiguous or wrong before
      writing code, as the Phase 3 LOG entry did for §7.1.
   2. core/algo: a tokenizer and a hand-rolled inverted index with BM25 (ADR 0001
