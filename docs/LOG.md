@@ -12,11 +12,93 @@ what was deliberately deferred, and any deviation from
 
 ## 2026-09-12 — Phase 3: the feed
 
-**Commit** `50b0d32` (algorithms) and the UI commit that follows it · **Status**
-ranking and geometry unit-verified; the feed UI builds and passes its unit tests
-but **has not yet been run in a real browser**
+**Commits** `50b0d32` (algorithms), `8b172ef` (UI) and the browser-verification
+commits after them · **Status** complete: 30/30 checks in Chromium on three
+consecutive runs · **ADRs** [0008](./adr/0008-ranking-deviations-and-epochs.md)
+(ranking), [0009](./adr/0009-feed-as-home-and-layout-rules.md) (home and layout)
 
-### UI built, not yet browser-verified
+### Verified in Chromium
+
+`npm run check:feed` is new: the production build under `vite preview`, driven
+over the DevTools protocol in headless Chrome 152. It seeds 2,000 cards — 1,175
+image cards whose grid variants are real WebP blobs in the Cache API (median
+108KB) and 825 typeset — onto an emulated 412×915 phone at DPR 2.625, with touch
+and a 4× CPU throttle. That approximates a mid-tier Android. It is not one.
+
+| Measure | Run 1 | Run 2 | Run 3 | Budget |
+|---|---|---|---|---|
+| CLS, largest session window | 0 | 0 | 0 | ≤ 0.05 (§9.1) |
+| LCP (a feed image) | 600ms | 544ms | 544ms | — |
+| `kindling:rank`, Wander, first load | 56.9ms | 56.7ms | 54.8ms | — |
+| `kindling:rank`, after pull-to-refresh | 51.6ms | 49.9ms | 50.3ms | — |
+| `kindling:rank`, Build | 78.3ms | 79.9ms | 78.6ms | — |
+| Longest task on load | 69ms | 67ms | 72ms | — |
+| Scroll, ~20,900px touch: median / p95 frame | 16.7 / 16.8ms | 16.7 / 16.8ms | 16.7 / 16.7ms | 60fps (§9.1) |
+| Frames over 25ms | 0.1% | 0% | 0% | — |
+| Elements, at the top → most while scrolling | 102 → 150 | 101 → 148 | 101 → 148 | constant (§7.3) |
+| Mounted tiles, at the top → most | 16 → 24 | 16 → 24 | 16 → 24 | — |
+
+Also passing on every run: Chromium's order equals the order computed in Node
+from the same source; one ranking per epoch; a card whose cached variant was
+deleted renders typeset (F-5); no broken `<img>` at the top or 20,000px down;
+views reach IndexedDB (the 8 cards resting on screen, 8 `shown` rows); Tab lands
+on a visible tile showing the `::after` ring; arrows move within and across
+columns; Enter opens `/card/{id}` in an open `<dialog>`; Escape returns focus to
+the same tile; a tap opens a card, a 600ms press reveals the title without
+navigating, and a pull reseeds, reorders and stays at the top; Build sets
+`aria-pressed` and `--mode-accent`; the view sheet saves a view as a new, active
+mode; F-6's confirmation focuses "Keep it", which changes nothing; reduced motion
+takes `.feed-image` from 0.18s to 0.00001s; no exceptions or console errors.
+
+The frame medians sit on 16.7ms because headless Chromium produces frames at
+60Hz. They show the main thread kept up with every frame, not what a phone's GPU
+would do.
+
+### Bugs found in the browser
+
+In the feed, all invisible to the 249 unit tests:
+
+1. **Focus did not return when the card view closed** (§9.2). The tile was
+   already active, so setting it active caused no render, and the focus waited
+   for a render that never came. A mounted tile is now focused directly.
+2. **Every new epoch scrolled the page back to a closed card.** The
+   focus-return effect depended on the layout, so a pull-to-refresh or a mode
+   switch re-ran it: `scrollY` 241,515 after a pull, 242,470 after choosing
+   Build. The first version of the check missed it, because it asserted that the
+   order changed and not where the page was. Each return request is now honoured
+   once. Both reproduced against the unfixed build before the fix.
+3. **Every load requested `/favicon.ico`**: a 404 under `vite preview`, and the
+   SPA shell in production, where the rewrite catches it. `index.html` now
+   declares the icon.
+4. **Ranking was a 95ms long task at 2,000 cards**, 117ms for Build. The PRD's
+   "well under a frame budget" (§7.1) does not survive a throttled CPU. MMR now
+   caches each candidate's similarities and their maximum, and `toRankCard`
+   parses a card's URL once rather than twice: 95.3 → 56.7ms (median of three),
+   and 14 → 7ms in Node. The order is unchanged, which an uncached reference
+   property test and the Chromium-matches-Node check both confirm. Not moved to
+   a worker; ADR 0008 says why, and when to.
+
+In my own work:
+
+5. **An early exit from MMR's pool scan measured no faster** (11.1 → 10.9ms). It
+   was exact, but every card carries a kind facet, so nearly every candidate
+   resembles one in the window and the scan never stops early. Removed.
+6. **The F-5 assertion read a stale snapshot.** Once ranking got faster, the
+   feed settled before the deleted variant's 404 came back, and the snapshot
+   still showed the `<img>`. It now waits for the fallback.
+7. **The script's first run did not parse**: two variables named `target`.
+
+### CI
+
+`check:feed` runs in CI after the build, with `--no-build`. It gates what gives
+the same answer on any machine — CLS, the DOM bound, keyboard and focus, touch,
+F-5, F-6, views, console errors — and reports frame timing and ranking cost
+without gating them. Locally, ranking agreed across three runs to within 2.1ms,
+but a shared runner rasterising in software on an unknown CPU would make a
+timing gate flaky, and a flaky gate gets ignored. `-- --gate-frames` gates p95
+frame time at 25ms on a quiet machine.
+
+### UI built
 
 | Area | Files |
 |---|---|
@@ -139,10 +221,19 @@ In my own work:
    measured, and I claimed Wander beat a shuffle by 2×. Against a true shuffle
    the margin is 76.3% to 52.4%.
 
-### Verified so far
+### Verified
 
-- 242 tests across 14 suites (was 194 across 10), plus the tuning table behind
-  `TUNE=1`. Both typecheck projects clean; biome clean.
+- 250 tests across 15 suites, plus the tuning table behind `TUNE=1`. The one
+  added in browser verification holds the cached MMR pass to an uncached
+  reference. Both typecheck projects clean; biome clean.
+- `check:feed` 30/30 on three consecutive runs (above). `check:worker` 15/15
+  offline checks, re-run after these changes.
+- Initial JS 138,083 bytes gzipped: 134.8KB of the 180KB budget (§9.1), 183
+  bytes more than before browser verification. The card view, view sheet,
+  diagnostics, picker, pipeline, runner and worker client stay out of the entry
+  chunk: long string literals from each were searched for in it, and the only
+  hits are CSS variable names and "Opening image search…", which the statically
+  loaded save sheet contains too.
 
 ---
 

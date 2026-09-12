@@ -10,8 +10,8 @@ feed rather than a list. `kindling-prd (1).md` is the specification and is
 referenced throughout the code by section (`§7.1`) and requirement (`F-9`) tags.
 When a comment cites a tag, that tag is the source of truth for intent.
 
-Phases 0–2 are complete: foundations, storage, the PWA platform layer, capture,
-and the image pipeline. The feed and search are not built yet.
+Phases 0–3 are complete: foundations, storage, the PWA platform layer, capture,
+the image pipeline, and the feed. Search is not built yet.
 
 ## Commands
 
@@ -25,6 +25,7 @@ npm test                 # vitest run — all suites
 npm run test:watch
 npm run check:docs       # links resolve, every ADR referenced, numbering gapless
 npm run check:worker     # the image worker in real Chromium (add -- --network for /api/image)
+npm run check:feed       # the feed in real Chromium against the production build (builds first; -- --no-build to reuse dist/)
 ```
 
 Single test file or single test:
@@ -170,10 +171,47 @@ all derive from a stable `hashString` of the content, never `Math.random()`.
 A card whose appearance changes between renders has no identity, and it must
 survive an export/import round trip.
 
-The same rule will apply to the feed: §7.1 specifies deterministic
+The same rule applies to the feed: §7.1 specifies deterministic
 `jitter(seed, cardId)` and §7.2 a seeded `mulberry32` PRNG, because pagination
 over a reshuffled list duplicates items across pages. Do not reach for
-`Math.random()` anywhere in ranking or visual resolution.
+`Math.random()` anywhere in ranking or visual resolution. The one exception is
+`reseed()`, which mints the seed itself.
+
+### The feed (§6.5, §7.1–§7.3)
+
+ADR 0008 has the ranking decisions and the simulation behind them; ADR 0009 has
+the layout rules. What holds `features/feed/Feed.tsx` together:
+
+- **Rank once per epoch.** An epoch is (mode, session seed, filters). Entering
+  one flushes pending views, snapshots the library, ranks and packs once, and
+  pages are slices of that order. Nothing inside an epoch reorders it — not the
+  views it records, not enrichment, not a pick. Do not re-rank on a card
+  change: §7.2's "no card twice, none skipped" depends on it. `check:feed`
+  asserts one `kindling:rank` measure per load.
+- **Heights come only from stored ratios** (`visualRatio`), never from a decoded
+  image. Each tile is `contain: strict`, which is correct only because its size
+  is known before paint. A tile that waits for its image shifts its column.
+- **Never re-pack a tile at or above the viewport.** A late ratio change
+  (enrichment, a pick) is applied only to a card wholly below it, which
+  `tests/masonry.test.ts` proves moves nothing above. A tile on screen keeps its
+  box until the next epoch.
+- **Dexie rows are raw, so Zod defaults do not apply on read.** A field added
+  later with `.default()` — `openCount`, `visualLocked`, `seedRevision`,
+  `attribution` — is *absent* on rows written before it existed. Read it as
+  `card.openCount ?? 0`; the type says `number` and the row says `undefined`.
+- **Visibility is geometry, not observers.** The virtualiser, dwell-based views
+  (`seen.ts`) and arrow-key neighbours all query the packed layout. Do not add
+  an `IntersectionObserver` per tile.
+- **Views never write on the scroll path.** A view is ≥60% of a tile resting for
+  1s; views batch into one transaction every 4s and on `pagehide`.
+- **A focus request is honoured once.** Closing the card view returns focus to
+  its tile. When that effect re-ran on each new layout, every pull-to-refresh
+  scrolled the page ~240,000px back to a card closed earlier. A mounted tile is
+  focused directly, because re-activating the active tile causes no render.
+- **MMR's cache must not change its output.** `core/algo/mmr.ts` caches
+  similarities, and `tests/ranking.test.ts` holds it to an uncached reference.
+  Change MMR's order only on purpose, and re-run the Wander simulation
+  (`TUNE=1 npx vitest run tests/wander.test.ts`) when you do.
 
 ### The image pipeline (§7.7)
 
@@ -217,6 +255,16 @@ it. Three Phase 2 bugs were invisible to the faked tests and caught only by
 driving the real app in Chrome: a 406 from Openverse, a search timeout, and the
 limiter throttling the picker. Do the same before calling a network-facing
 feature done.
+
+`npm run check:feed` does this for the feed, against the production build. It
+seeds 2,000 cards through raw IndexedDB and the Cache API, emulates a phone
+(412×915, DPR 2.625, touch, 4× CPU — an approximation of a mid-tier Android, not
+one) and drives it over the DevTools protocol. It loads the app's own schema and
+ranker through Vite's SSR loader, so seeded rows parse like saved ones and the
+expected order is computed in Node; Chromium must match it. Its first runs found
+two focus bugs and a missing favicon that 249 unit tests had passed. CI gates its
+deterministic checks and only reports frame timing, which a shared runner cannot
+measure. Extend it when you add an interaction to the feed.
 
 ## Security — `api/`
 

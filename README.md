@@ -4,9 +4,9 @@ A browsable, visual memory for the things you save. Local-first, single-user,
 offline-capable. See [`kindling-prd (1).md`](./kindling-prd%20%281%29.md) for the
 product spec; this README covers how the code is put together.
 
-**Status: Phase 2 complete** — foundations, storage, the PWA platform layer,
-capture, and the image pipeline. You can save things and give them pictures;
-there is no feed yet.
+**Status: Phase 3 complete** — foundations, storage, the PWA platform layer,
+capture, the image pipeline, and the feed. You can save things, give them
+pictures, and browse them. Search is next.
 
 ## Run it
 
@@ -18,16 +18,18 @@ npm run dev        # SW enabled, and /api/* served from the real handlers
 ```bash
 npm run typecheck     # both projects: app (DOM) and api (server-only, no DOM)
 npm run lint          # biome
-npm test              # vitest: 194 tests, against fake-indexeddb
+npm test              # vitest: 250 tests, against fake-indexeddb
 npm run build         # tsc -b && vite build
 npm run check:worker  # the image worker in real Chromium
+npm run check:feed    # the feed in real Chromium: 2,000 cards on an emulated phone
 npm run check:docs    # links resolve, every ADR referenced
 ```
 
-The dev shell renders a diagnostic panel rather than the feed: which storage
+Home is the feed. `/diagnostics`, linked from the view sheet, shows which storage
 tier is live, whether a persistence grant was given, whether the share target is
-actually registered, and how many pipeline jobs are pending or failed. All of
-that is invisible in normal operation and expensive to debug after the fact.
+actually registered, and how many pipeline jobs are pending or failed — all
+invisible in normal operation, and kept off home because counts there are what
+F-18 forbids.
 
 ## One codebase, two delivery contexts
 
@@ -85,13 +87,14 @@ src/
     db/         Dexie schema + migrations, Zod models, repository + job-queue seams
     storage/    blob tiering, quota/eviction, localStorage tier
     platform/   capability detection, install prompt, boot sequence
-    algo/       pure functions — dHash, k-means, ThumbHash, F-9 selection, backoff
+    algo/       pure functions — ranking, MMR, masonry, dHash, k-means, ThumbHash, F-9 selection
     jobs/       the persistent job runner
     workers/    the image worker and its Comlink client
   features/
     capture/    share-target + paste parsing, type inference, optimistic save
     visual/     ladder, quote cards, pipeline handlers, image search, the picker
-    feed/ search/ boards/ modes/                          (Phase 3–4)
+    feed/       home: epochs, virtualised masonry, tiles, card view, modes, views
+    search/ boards/                                       (Phase 4+)
   ui/
   sw.ts         service worker — share target + blob resolution
 api/
@@ -128,6 +131,8 @@ migration rather than a rewrite — see
 - [0005 — SSRF defence at connect time](./docs/adr/0005-ssrf-defence-at-connect-time.md)
 - [0006 — A persistent job queue with leases](./docs/adr/0006-persistent-job-queue-with-leases.md)
 - [0007 — Keyword search is a picker, not an automatic rung](./docs/adr/0007-keyword-search-is-a-picker.md) *(deviates from PRD §6.2, §6.3, F-8; answers §12.5)*
+- [0008 — Ranking: §7.1 corrected by simulation, ranked once per epoch](./docs/adr/0008-ranking-deviations-and-epochs.md) *(deviates from PRD §7.1, §6.6, §7.2)*
+- [0009 — The feed is home, ungated, laid out from stored geometry](./docs/adr/0009-feed-as-home-and-layout-rules.md) *(deviates from F-14, §7.3; answers §12.1, §12.4)*
 
 ## Capture
 
@@ -201,8 +206,22 @@ Image search goes through the same guard, even though its host is fixed.
 `tests/ssrf.test.ts` reads as an attacker's checklist; the integration suite
 stands up a real server on loopback and asserts we refuse to connect to it.
 
+## The feed
+
+Home is a ranked masonry grid (§6.5). Each epoch — a mode, a session seed and
+the view's filters — is ranked once from a snapshot of the library and packed
+once from stored aspect ratios, so nothing on screen moves while it is being
+looked at and no card appears twice. Wander's weights come from simulating 90
+days of browsing rather than from the PRD's formula, which as written surfaced
+27% of a 2,000-card library; the shipped weights surface 76%. See
+[ADR 0008](./docs/adr/0008-ranking-deviations-and-epochs.md) and
+[ADR 0009](./docs/adr/0009-feed-as-home-and-layout-rules.md).
+
+`npm run check:feed` drives the production build in Chromium with 2,000 cards on
+an emulated phone: CLS 0, at most 150 elements through a 20,000px scroll,
+keyboard and touch, and the typeset fallback F-5 requires.
+
 ## Next
 
-Phase 3 — the feed: ranking by retrievability and affinity, a seeded shuffle
-with repeat suppression, windowed MMR, shortest-column masonry, a virtualiser
-with ThumbHash placeholders, and modes.
+Phase 4 — search: a hand-rolled inverted index with BM25, in a Web Worker
+(§6.7, §7.5).
