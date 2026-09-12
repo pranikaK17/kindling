@@ -8,6 +8,11 @@
  * survives *real* canvas resampling and JPEG recompression — which is what
  * decides whether F-9 works at all.
  *
+ * Then the search worker (§7.5, ADR 0010), on tests/browser/search-check.html:
+ * a module worker behind Comlink answering exactly as the main thread does,
+ * incremental syncs, and what a 2,000-card build costs — timed in the worker
+ * and, because CDP does not throttle workers, on a throttled main thread.
+ *
  * No Playwright dependency: this drives Chrome over the DevTools protocol with
  * Node's built-in fetch and WebSocket.
  *
@@ -118,18 +123,46 @@ try {
     if (value && value !== 'null') checks = JSON.parse(value);
     else await sleep(250);
   }
-  ws.close();
   if (!checks) throw new Error('The check page never reported a result');
 
-  for (const c of checks) {
+  // The search worker (§7.5, ADR 0010): a real module worker, structured clone
+  // and Comlink, with its answers compared to the same index on the main thread.
+  const evaluate = async (expression) =>
+    (await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result
+      ?.result?.value;
+  await send('Page.navigate', { url: `${new URL(page).origin}/tests/browser/search-check.html` });
+  const searchDeadline = Date.now() + 60_000;
+  let searchChecks = null;
+  while (Date.now() < searchDeadline && !searchChecks) {
+    const value = await evaluate('JSON.stringify(window.__searchResult ?? null)');
+    if (value && value !== 'null') searchChecks = JSON.parse(value);
+    else await sleep(250);
+  }
+  if (!searchChecks) throw new Error('The search check page never reported a result');
+  const unthrottled = await evaluate('window.__searchTimings');
+  // CDP's CPU throttle slows the page's main thread and not a dedicated worker
+  // (measured in Chrome 152: 4.06× against 1.01×, and the worker target refuses
+  // the command). So the same build is also timed on the throttled main thread,
+  // which is the only honest 4× number for it.
+  await send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  const throttled = await evaluate('window.__measure()');
+  await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  ws.close();
+
+  const all = [...checks, ...searchChecks];
+  for (const c of all) {
     const detail =
       c.detail === undefined
         ? ''
         : ` — ${typeof c.detail === 'string' ? c.detail : JSON.stringify(c.detail)}`;
     console.log(`${c.pass ? '✓' : '✗'} ${c.name}${detail}`);
   }
-  const failed = checks.filter((c) => !c.pass).length;
-  console.log(`\n${checks.length - failed}/${checks.length} worker checks passed in ${browser}`);
+  const rounded = (value) =>
+    JSON.stringify(value, (_, v) => (typeof v === 'number' ? Math.round(v * 10) / 10 : v));
+  console.log(`\nSearch, 2,000 cards, unthrottled: ${rounded(unthrottled)}`);
+  console.log(`Search, main thread throttled 4× (the worker is not): ${rounded(throttled)}`);
+  const failed = all.filter((c) => !c.pass).length;
+  console.log(`\n${all.length - failed}/${all.length} worker checks passed in ${browser}`);
   exitCode = failed === 0 ? 0 : 1;
 } catch (error) {
   console.error(error);

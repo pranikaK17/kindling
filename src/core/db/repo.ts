@@ -5,7 +5,7 @@ import {
   nextStability,
   retrievability,
 } from '@/core/algo/retrievability';
-import { liveQuery } from 'dexie';
+import Dexie, { type ObservabilitySet, liveQuery } from 'dexie';
 import { type KindlingDB, db } from './db';
 import { newId } from './ids';
 import {
@@ -102,6 +102,12 @@ export interface Repository {
    * has mounted, not a re-read of the whole library on every view it records.
    */
   observeCards(ids: readonly Id[], listener: (cards: Card[]) => void): () => void;
+  /**
+   * Called after any write to the cards, in this tab or another, with no detail
+   * and no read. For consumers that re-read lazily, like the search index,
+   * which must not pay for a query on every view the feed records.
+   */
+  observeLibraryChanges(listener: () => void): () => void;
 
   // Boards & modes
   allBoards(): Promise<Board[]>;
@@ -270,6 +276,18 @@ export class DexieRepository implements Repository {
       error: (error: unknown) => console.warn('[repo] observeCards failed:', error),
     });
     return () => subscription.unsubscribe();
+  }
+
+  observeLibraryChanges(listener: () => void): () => void {
+    // Dexie fires `storagemutated` after every committed transaction, and
+    // relays those from other tabs, keyed `idb://{database}/{table}/…` — the
+    // same signal liveQuery is built on, without running a query to receive it.
+    const cards = `idb://${this.database.name}/cards/`;
+    const onMutated = (parts: ObservabilitySet): void => {
+      if (Object.keys(parts).some((part) => part.startsWith(cards))) listener();
+    };
+    Dexie.on('storagemutated', onMutated);
+    return () => Dexie.on.storagemutated.unsubscribe(onMutated);
   }
 
   // ── Boards & modes ──

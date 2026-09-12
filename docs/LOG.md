@@ -10,6 +10,119 @@ what was deliberately deferred, and any deviation from
 
 ---
 
+## 2026-09-12 — Phase 4: search
+
+**Status** in progress: CI verified, algorithms and worker built and checked in
+Chromium; the search UI and its browser check are next · **ADRs**
+[0010](./adr/0010-search-index-rebuilt-in-a-worker.md) (the index's lifetime)
+
+### CI ran for the first time
+
+The repository had no remote, so no commit had ever been through CI. It is now
+the private repository `pranikaK17/kindling`.
+
+Before the first push, the Claude co-author trailers on the first three commits
+were removed, as CLAUDE.md requires; the file trees are byte-identical to the
+originals and the hashes this log cites were updated.
+
+The first run passed everything but one check of `check:feed`, 29/30: **the
+20,000px scroll moved 0px**. A probe on the Ubuntu runner found why. Chrome
+152's `Input.synthesizeScrollGesture` with a touch source sends a `touchstart`
+and no `touchmove` there, at any device scale factor and start point, with or
+without touch emulation; mouse and default sources scroll 2,880px, as on macOS.
+A drag dispatched move by move does scroll on the runner (2,435px) and is still
+touch. `check-feed.mjs` now tries one synthesized stroke and falls back to the
+drag when the page did not move, and reports which input it used;
+`--touch-drag` forces the fallback locally. 30/30 on both paths on macOS, and
+30/30 in CI, where the runner ranked in 84.8, 84.4 and 116.6ms — against 68.6,
+57 and 81.6ms one run earlier on the same kind of runner, which is why CI
+reports timing rather than gating it.
+
+### Problems found in the PRD
+
+1. **§7.5 gives no IDF, and the textbook one goes negative.**
+   Robertson–Spärck Jones IDF is below zero for a term on more than half the
+   cards, which in a small library ranks a matching card below one that does
+   not match. Lucene's `ln(1 + (N − df + 0.5)/(df + 0.5))` is used.
+2. **"Keywords > title > note" names no method.** A BM25 score summed per field
+   saturates each field apart, so a term once in every field beats a term
+   repeated in the keywords. BM25F is used: weights 3, 2, 1, and no length
+   normalisation for keywords, which are one or two words by design.
+3. **The typo fallback is unspecified**: when, against what, with what
+   threshold. Trigrams are over the vocabulary, with pg_trgm's padding and
+   default threshold of 0.3, and only for a term with no exact or prefix match.
+4. **Prefix matching is not mentioned** and matters more than typos: typing
+   "octo" must find "octopus". The last term is a prefix while the query ends
+   inside a word. No stemming — an English stemmer mangles every other language.
+5. **Tokenising is unspecified.** NFKD, accents stripped from Latin, Greek and
+   Cyrillic only, case folded, possessives dropped, a word being a letter or
+   digit followed by letters, marks and digits so an abugida word is not cut at
+   each vowel sign. Scripts written without spaces come out a run at a time.
+6. **"Build at boot" leaves updates undefined**, and competes with the feed's
+   first epoch. ADR 0010: rebuilt on first use, synced by diff.
+7. **OCR text is promised to the index (F-3, §7.7)** but OCR does not exist; the
+   projection has room for it. URLs are not indexed: their tokens are tracking
+   parameters and ids.
+8. **Search against the active mode is undefined.** To decide: whole library.
+9. **Whether a result counts as a view is undefined.** To decide: it does not;
+   opening one does, through `markOpened`.
+10. **F-18 applies to search**: no result count.
+11. **Ties need an order.** `hashString(id)`, not recency, so search does not
+    become F-16's reverse-chronological list. To confirm.
+12. **Multiple terms: any, ranked**, not all. F-7's intersection is for image
+    search; for recall, a half-remembered second word must not lose the card.
+13. **"Index build is O(total tokens)" is true and not the cost that matters.**
+    Reading the library and starting a worker are.
+
+### Built so far
+
+| Area | Files |
+|---|---|
+| Tokenizer | `core/algo/tokenize.ts` |
+| Index, BM25F, prefix, trigram fallback | `core/algo/search.ts` — plain Maps and arrays, integer lengths and document frequencies |
+| Engine | `core/workers/search-engine.ts` — `sync` by diff, `query`; `inlineEngine()` fallback |
+| Worker and client | `core/workers/search.worker.ts`, `search-client.ts` — Comlink, calls race the worker's `error` event |
+| Library glue | `features/search/library.ts` — `LibrarySearch`: dirty flag, one shared sync, fallback once |
+| Change signal | `Repository.observeLibraryChanges`, on Dexie's `storagemutated` |
+| Browser check | `tests/browser/search-check.html`, driven by `check:worker` |
+
+### Verified
+
+- **285 tests across 17 suites** (+1 skipped), both typecheck projects and biome
+  clean. New: 24 in `search.test.ts`, 10 in `search-library.test.ts`, 1 in
+  `db.test.ts`.
+- The index agrees with a brute-force BM25F computed from the cards; random
+  sequences of saves, edits and deletions answer every probe query exactly as a
+  rebuild does; the index survives structured clone.
+- **Eight deliberate bugs were each caught by at least one test**: lengths not
+  subtracted on delete, the negative IDF, stale trigrams, no tie-break, summed
+  expansions, fuzzy matching despite an exact one, no accent folding, and an
+  edit that keeps the old entry.
+- `check:worker` 21/21 in Chrome 152: the worker answers 120 queries exactly as
+  the main thread does, an unchanged re-sync changes nothing, and after a save,
+  edits and deletions it agrees with a fresh build. Numbers are in ADR 0010:
+  219ms to build 2,000 cards on a 4×-throttled main thread, queries p95 4.4ms
+  round trip.
+
+### Bugs found
+
+1. **CDP's CPU throttle does not reach a worker** (measured 4.06× on the main
+   thread against 1.01× in a worker; the worker target refuses the command). A
+   worker build "under 4× throttle" would have been an unthrottled number
+   reported as a throttled one. The build is also timed on the throttled main
+   thread.
+2. **The synthesized touch scroll does nothing on the Ubuntu runner** (above).
+3. **My first test of "a term counts once per card" could not tell max from
+   sum.** It was rewritten, then failed against correct code: my hand arithmetic
+   assumed a term on one card that was on two, so its IDF was 0.18, not 0.69.
+   With every term on one card it separates the two, and the summing mutant
+   fails it.
+4. **Destructuring `releaseProxy` from a dynamic `import('comlink')` widens its
+   unique symbol type to `symbol`**, which cannot index the proxy. Read from the
+   module namespace instead.
+
+---
+
 ## 2026-09-12 — Phase 3: the feed
 
 **Commits** `8fb4648` (algorithms), `9c07413` (UI) and the browser-verification

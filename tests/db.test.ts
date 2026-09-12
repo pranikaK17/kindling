@@ -210,6 +210,25 @@ describe('repository', () => {
     expect(deliveries).toHaveLength(count);
   });
 
+  it('reports writes to cards, and not to other tables, until unsubscribed', async () => {
+    let calls = 0;
+    const stop = repo.observeLibraryChanges(() => {
+      calls += 1;
+    });
+    await repo.putCard(makeCard());
+    await until(() => calls > 0);
+    const afterPut = calls;
+
+    await repo.pushShown([newId()]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls).toBe(afterPut);
+
+    stop();
+    await repo.putCard(makeCard());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls).toBe(afterPut);
+  });
+
   it('writes an outbox entry per mutation, so v2 sync has a log to replay', async () => {
     const card = makeCard();
     await repo.putCard(card);
