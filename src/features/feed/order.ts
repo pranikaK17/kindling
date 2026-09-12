@@ -58,8 +58,8 @@ export function kindOf(card: Card): Facet {
 }
 
 /** Matched against a mode's tag weights (§7.1 step 2). */
-export function affinityTags(card: Card): string[] {
-  const tags = [...card.keywords, kindOf(card)];
+export function affinityTags(card: Card, kind: Facet = kindOf(card)): string[] {
+  const tags = [...card.keywords, kind];
   if (hasNote(card)) tags.push('has:note');
   return tags;
 }
@@ -71,11 +71,14 @@ export function affinityTags(card: Card): string[] {
  * as a run and gets broken up — which also answers some of §12.3's worry about
  * photographs and type clashing, by interleaving them rather than choosing one.
  */
-export function diversityTags(card: Card): string[] {
-  return [...card.keywords, ...card.boardIds.map((b) => `board:${b}`), kindOf(card)];
+export function diversityTags(card: Card, kind: Facet = kindOf(card)): string[] {
+  return [...card.keywords, ...card.boardIds.map((b) => `board:${b}`), kind];
 }
 
 export function toRankCard(card: Card): RankCard {
+  // Once, not once per tag list: it parses the card's URL, and this runs for
+  // every card at every epoch.
+  const kind = kindOf(card);
   return {
     id: card.id,
     createdAt: card.createdAt,
@@ -87,8 +90,8 @@ export function toRankCard(card: Card): RankCard {
       openCount: card.openCount ?? 0,
       boardCount: card.boardIds.length,
     }),
-    affinityTags: affinityTags(card),
-    diversityTags: diversityTags(card),
+    affinityTags: affinityTags(card, kind),
+    diversityTags: diversityTags(card, kind),
   };
 }
 

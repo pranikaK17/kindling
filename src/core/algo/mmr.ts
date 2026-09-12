@@ -15,6 +15,14 @@
  * already beaten by `pool` others, so it would rarely win on diversity anyway,
  * and it reaches the pool as those others are placed.
  *
+ * Even bounded, that is 512,000 Jaccard computations at n = 2,000, and it was
+ * most of a 95ms long task in Chromium on a 4× throttled CPU
+ * (scripts/check-feed.mjs). Each step adds one selection, so a candidate's
+ * similarities to the others still in the window are cached, and so is their
+ * maximum: one Jaccard per pool member per step, and a rescan only when the
+ * selection that set the maximum leaves the window. The order is unchanged —
+ * tests/ranking.test.ts checks it against the uncached pass.
+ *
  * Scores are min-max normalised first. λ trades a score against a similarity
  * in [0, 1], and without normalisation the same λ would mean something
  * different for every mode's weight scale.
@@ -103,11 +111,22 @@ export function windowedMmr(
   for (let p = 0; p < n; p += 1) next[p] = p + 1 < n ? p + 1 : -1;
   let head = 0;
 
+  // similarities[item·k + r mod k] holds item's similarity to selection r, for
+  // the last k selections — a ring, since older ones have left the window.
+  // folded[item] counts the selections already in its ring.
+  // nearest[item] is the maximum over its ring, set by selection nearestAt[item].
+  const k = Math.min(Math.floor(window), n);
+  const similarities = new Float64Array(n * k);
+  const folded = new Int32Array(n);
+  const nearest = new Float64Array(n);
+  const nearestAt = new Int32Array(n).fill(-1);
+
   const result: number[] = [];
   while (head !== -1) {
     let bestPos = head;
     let bestPrev = -1;
     let bestValue = Number.NEGATIVE_INFINITY;
+    const start = Math.max(0, result.length - k);
 
     let prev = -1;
     let pos = head;
@@ -116,11 +135,36 @@ export function windowedMmr(
       const tags = sets[item] ?? EMPTY;
       let similarity = 0;
       if (tags.length > 0) {
-        const stop = Math.max(0, result.length - window);
-        for (let w = result.length - 1; w >= stop && similarity < 1; w -= 1) {
-          const s = jaccard(tags, sets[result[w] as number] ?? EMPTY);
-          if (s > similarity) similarity = s;
+        const base = item * k;
+        const from = Math.max(start, folded[item] as number);
+        // The cached maximum stands until the selection that set it leaves the
+        // window; only then are the cached slots still inside rescanned. Ties
+        // keep the later selection, which leaves last.
+        let best = nearest[item] as number;
+        let bestAt = nearestAt[item] as number;
+        if (bestAt < start) {
+          best = 0;
+          bestAt = -1;
+          for (let r = start; r < from; r += 1) {
+            const s = similarities[base + (r % k)] as number;
+            if (s >= best) {
+              best = s;
+              bestAt = r;
+            }
+          }
         }
+        for (let r = from; r < result.length; r += 1) {
+          const s = jaccard(tags, sets[result[r] as number] ?? EMPTY);
+          similarities[base + (r % k)] = s;
+          if (s >= best) {
+            best = s;
+            bestAt = r;
+          }
+        }
+        folded[item] = result.length;
+        nearest[item] = best;
+        nearestAt[item] = bestAt;
+        similarity = best;
       }
       const relevance = span > 0 ? ((scores[item] as number) - min) / span : 0;
       const value = l * relevance - (1 - l) * similarity;

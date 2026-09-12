@@ -292,6 +292,73 @@ describe('windowed MMR (§7.1 step 4)', () => {
     );
   });
 
+  /** windowedMmr without its similarity cache: every step recomputes every Jaccard. */
+  function fullPoolMmr(
+    scores: readonly number[],
+    sets: readonly (readonly number[])[],
+    lambda: number,
+    window: number,
+    pool: number,
+  ): number[] {
+    const n = scores.length;
+    const order = scores
+      .map((_, i) => i)
+      .sort((a, b) => (scores[b] as number) - (scores[a] as number) || a - b);
+    const l = Number.isFinite(lambda) ? Math.min(1, Math.max(0, lambda)) : 1;
+    if (n < 2 || l === 1 || window < 1 || pool < 2) return order;
+    const min = Math.min(...scores);
+    const span = Math.max(...scores) - min;
+    const remaining = [...order];
+    const result: number[] = [];
+    while (remaining.length > 0) {
+      let best = 0;
+      let bestValue = Number.NEGATIVE_INFINITY;
+      for (let k = 0; k < Math.min(pool, remaining.length); k += 1) {
+        const item = remaining[k] as number;
+        let similarity = 0;
+        for (const chosen of result.slice(-window)) {
+          similarity = Math.max(similarity, jaccard(sets[item] ?? [], sets[chosen] ?? []));
+        }
+        const relevance = span > 0 ? ((scores[item] as number) - min) / span : 0;
+        const value = l * relevance - (1 - l) * similarity;
+        if (value > bestValue) {
+          bestValue = value;
+          best = k;
+        }
+      }
+      result.push(remaining.splice(best, 1)[0] as number);
+    }
+    return result;
+  }
+
+  it('caches similarities without changing the order', () => {
+    // Ties and flat scores exercise the pool — a saturated Wander feed is
+    // nearly all ties — and windows wider than the library exercise the ring.
+    const tied = fc.array(
+      fc.tuple(
+        fc.integer({ min: 0, max: 3 }).map((x) => x / 3),
+        intSet,
+      ),
+      { maxLength: 80 },
+    );
+    fc.assert(
+      fc.property(
+        fc.oneof(scoredSets, tied),
+        unit,
+        fc.integer({ min: 0, max: 12 }),
+        fc.integer({ min: 0, max: 40 }),
+        (items, lambda, window, pool) => {
+          const scores = items.map((i) => i[0]);
+          const sets = items.map((i) => i[1]);
+          expect(windowedMmr(scores, sets, { lambda, window, pool })).toEqual(
+            fullPoolMmr(scores, sets, lambda, window, pool),
+          );
+        },
+      ),
+      { numRuns: 500 },
+    );
+  });
+
   it('separates a run of same-board cards whose scores are close', () => {
     // Close scores are the case that matters: staleness saturates, so most of a
     // Wander feed scores nearly alike. A large score gap correctly beats
