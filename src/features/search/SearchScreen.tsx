@@ -30,6 +30,8 @@ import { librarySearch } from './open';
 
 export interface SearchScreenProps {
   initialQuery: string;
+  /** A card opened from search is open above this screen. */
+  underCard: boolean;
   returnFocusTo: { id: Id } | null;
   onFocusReturned: () => void;
   onOpen: (id: Id, query: string) => void;
@@ -48,6 +50,7 @@ const SLOW_MS = 300;
 
 export default function SearchScreen({
   initialQuery,
+  underCard,
   returnFocusTo,
   onFocusReturned,
   onOpen,
@@ -67,10 +70,20 @@ export default function SearchScreen({
   const inputAt = useRef<number | null>(null);
   const pendingMeasure = useRef<{ start: number; query: string; results: number } | null>(null);
 
+  // Shown modal only once nothing is above it. A modal dialog is a close
+  // watcher, and watchers created without user activation share one group,
+  // which a single Escape or Android Back closes whole. On a direct load of
+  // /card/{id}?from=search, showing both at once meant one Escape closed the
+  // card and search together and landed on home (LOG, Phase 4). Opened from a
+  // result, the card follows a tap or Enter and gets a group of its own.
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (dialog && !dialog.open) dialog.showModal();
+    if (underCard || !dialog || dialog.open) return;
+    dialog.showModal();
     inputRef.current?.focus();
+  }, [underCard]);
+
+  useEffect(() => {
     // ADR 0010: the index is built when search is first opened, not at boot.
     void library.prepare().catch(() => {
       // Reported by the first query, which retries.

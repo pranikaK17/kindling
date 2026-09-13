@@ -48,11 +48,27 @@ const TYPING_DELAY_MS = 90;
 const QUERY = 'octopus';
 const SAVED_TEXT = 'A quokka keeps the lighthouse lamp lit';
 
-/** Event Timing and the app's search measures, on top of check-feed's observers. */
+/**
+ * Event Timing, the app's search measures, and every showModal() — which
+ * dialogs were already modal and whether a user action preceded it — on top of
+ * check-feed's observers.
+ */
 const SEARCH_OBSERVERS = `(() => {
   const perf = window.__perf;
   perf.events = [];
   perf.measures = [];
+  perf.modals = [];
+  const showModal = HTMLDialogElement.prototype.showModal;
+  const nameOf = (d) => d.className.split(' ')[0];
+  HTMLDialogElement.prototype.showModal = function () {
+    perf.modals.push({
+      dialog: nameOf(this),
+      over: [...document.querySelectorAll('dialog:modal')].map(nameOf),
+      activated: navigator.userActivation.isActive,
+      path: location.pathname,
+    });
+    return showModal.call(this);
+  };
   try {
     new PerformanceObserver((list) => list.getEntries().forEach((e) => perf.events.push({ name: e.name, d: e.duration, t: e.startTime })))
       .observe({ type: 'event', buffered: true, durationThreshold: 16 });
@@ -91,6 +107,7 @@ function searchState() {
   return {
     path: location.pathname + location.search,
     pathname: location.pathname,
+    mounted: dialog !== null,
     open: dialog?.open === true,
     cardOpen: document.querySelector('dialog.card-view[open]') !== null,
     openDialogs: document.querySelectorAll('dialog[open]').length,
@@ -612,6 +629,10 @@ try {
       };
 
   // ── 9. Reload and direct load ──
+  // window.__perf is per document: keep each page's dialogs before leaving it.
+  const modalsShown = [];
+  const keepModals = async () => modalsShown.push(...(await evaluate('window.__perf.modals')));
+  await keepModals();
   await navigate(`/search?q=${QUERY}`);
   const reloaded = await waitFor(
     'reloaded search',
@@ -628,18 +649,22 @@ try {
     { value: reloaded.value, first: reloaded.tiles[0]?.label },
   );
 
+  await keepModals();
   await navigate(`/card/${want[0]}?from=search&q=${QUERY}`);
   const direct = await waitFor(
     'card over search on a direct load',
     searchState,
     undefined,
-    (s) => s.cardOpen && s.open && s.openDialogs === 2,
+    (s) => s.cardOpen && s.mounted,
     60_000,
   ).catch(() => call(searchState));
   check(
-    'Direct load: a card opened from search shows above the search dialog',
-    direct.cardOpen && direct.open && direct.pathname === `/card/${want[0]}`,
-    direct.path,
+    'Direct load: a card opened from search is the one modal dialog, with search mounted beneath',
+    direct.cardOpen &&
+      direct.mounted &&
+      direct.openDialogs === 1 &&
+      direct.pathname === `/card/${want[0]}`,
+    { path: direct.path, openDialogs: direct.openDialogs },
   );
   await waitFor(
     'results under the card',
@@ -659,8 +684,20 @@ try {
   ).catch(() => call(searchState));
   check(
     '…and closing it lands on the results, focused on that card',
-    landed.pathname === '/search' && landed.focus.label === byId.get(want[0]).title,
+    landed.open && landed.pathname === '/search' && landed.focus.label === byId.get(want[0]).title,
     { path: landed.path, focus: landed.focus.label },
+  );
+
+  // The mechanism behind the direct-load bug, checked for every dialog in the
+  // run rather than one route: a modal shown over another without a user
+  // action joins its close-watcher group, and one Escape or Back closes both.
+  await keepModals();
+  const stacked = modalsShown.filter((m) => m.over.length > 0);
+  const unprompted = stacked.filter((m) => !m.activated);
+  check(
+    'Every dialog shown over another follows a user action, so one Escape closes one dialog',
+    stacked.length > 0 && unprompted.length === 0,
+    { stacked: stacked.length, withoutUserAction: unprompted },
   );
 
   // ── 10. Nothing went wrong along the way ──

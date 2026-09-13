@@ -352,12 +352,13 @@ export function FeedScreen({
         </Suspense>
       )}
 
-      {/* Before the card view, so on a direct load of a card opened from search
-          the card's dialog is shown modal last and sits on top. */}
+      {/* Search defers showModal while a card is above it, so the card is the
+          top dialog whichever lazy chunk resolves first. */}
       {searchOpen && (
         <Suspense fallback={null}>
           <SearchScreen
             initialQuery={searchQuery}
+            underCard={cardId !== null}
             returnFocusTo={searchReturnFocus}
             onFocusReturned={clearSearchReturnFocus}
             onOpen={openFromSearch}
