@@ -19,13 +19,14 @@ import { type NameProblem, checkModeName, modeFromView } from './modes';
 import { NO_FILTERS, effectiveFilters } from './order';
 import { usePullToRefresh } from './pull';
 
-/** Lazy: neither is needed to paint the feed (§9.1). */
+/** Lazy: none is needed to paint the feed (§9.1). */
 const CardView = lazy(() => import('./CardView'));
 const ViewSheet = lazy(() => import('./ViewSheet'));
+const SearchScreen = lazy(() => import('@/features/search/SearchScreen'));
 
 /**
  * Home (§12.1, ADR 0009): the mode bar, the feed, and the ways out of it — a
- * card, the view sheet, the save sheet.
+ * card, the view sheet, search, the save sheet.
  */
 
 const SEEDED_ORDER = [DEFAULT_MODE_NAME, 'Build', 'Learn', 'Skim'];
@@ -53,6 +54,14 @@ const hasViewFilters = (view: Partial<ModeFilters>): boolean =>
   view.hasNote != null ||
   view.hasUrl != null;
 
+const searchPath = (query: string): string =>
+  query === '' ? '/search' : `/search?${new URLSearchParams({ q: query })}`;
+
+/** Text entry has first claim on "/". */
+const isTyping = (target: EventTarget | null): boolean =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+
 export function FeedScreen({
   route,
   touch,
@@ -72,10 +81,18 @@ export function FeedScreen({
   const [summary, setSummary] = useState<FeedSummary | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [returnFocusTo, setReturnFocusTo] = useState<{ id: Id } | null>(null);
+  const [searchReturnFocus, setSearchReturnFocus] = useState<{ id: Id } | null>(null);
   const [installable, setInstallable] = useState(canInstall);
   const [headerHeight, setHeaderHeight] = useState(0);
   const headerRef = useRef<HTMLElement>(null);
   const indicatorRef = useRef<HTMLDivElement>(null);
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
+
+  // Search is open at /search, and stays open beneath a card opened from it
+  // (/card/{id}?from=search&q=…), so closing the card returns to the results.
+  const fromSearch = cardId !== null && route.search.get('from') === 'search';
+  const searchOpen = route.path === '/search' || fromSearch;
+  const searchQuery = route.search.get('q') ?? '';
 
   useEffect(() => {
     void repo.allModes().then((all) => setModes(sortModes(all)));
@@ -121,20 +138,56 @@ export function FeedScreen({
     return () => observer.disconnect();
   }, []);
 
+  const covered = cardId !== null || sheetOpen || searchOpen;
+
   const refresh = useCallback(() => {
     setSeed(reseed());
     window.scrollTo({ top: 0 });
   }, []);
-  usePullToRefresh(refresh, indicatorRef, touch && cardId === null && !sheetOpen);
+  usePullToRefresh(refresh, indicatorRef, touch && !covered);
 
   const onOpen = useCallback((id: Id) => navigate(`/card/${id}`), [navigate]);
+  const openSearch = useCallback(() => navigate('/search'), [navigate]);
 
-  // Focus returns to the card that was open (§9.2).
-  const previousCard = useRef(cardId);
+  // "/" opens search from home, as it does on GitHub and YouTube (§9.2).
   useEffect(() => {
-    if (previousCard.current && !cardId) setReturnFocusTo({ id: previousCard.current });
-    previousCard.current = cardId;
-  }, [cardId]);
+    if (covered) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+      if (isTyping(e.target)) return;
+      e.preventDefault();
+      openSearch();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [covered, openSearch]);
+
+  // Focus returns to the card that was open (§9.2) — in search if it was opened
+  // from there. Handing a search result to the feed would focus a tile hidden
+  // behind the search dialog and scroll the page to it.
+  const previousCard = useRef({ id: cardId, fromSearch });
+  useEffect(() => {
+    const previous = previousCard.current;
+    if (previous.id && !cardId) {
+      if (previous.fromSearch) setSearchReturnFocus({ id: previous.id });
+      else setReturnFocusTo({ id: previous.id });
+    }
+    previousCard.current = { id: cardId, fromSearch };
+  }, [cardId, fromSearch]);
+
+  // Closing search returns focus to the button that opened it.
+  const wasSearchOpen = useRef(searchOpen);
+  useEffect(() => {
+    if (wasSearchOpen.current && !searchOpen && !cardId) searchButtonRef.current?.focus();
+    wasSearchOpen.current = searchOpen;
+  }, [searchOpen, cardId]);
+
+  const clearSearchReturnFocus = useCallback(() => setSearchReturnFocus(null), []);
+  const openFromSearch = useCallback(
+    (id: Id, query: string) =>
+      navigate(`/card/${id}?${new URLSearchParams({ from: 'search', q: query })}`),
+    [navigate],
+  );
 
   const selectMode = (id: string): void => {
     setActiveId(id);
@@ -154,8 +207,6 @@ export function FeedScreen({
     setSheetOpen(false);
     return null;
   };
-
-  const covered = cardId !== null || sheetOpen;
 
   return (
     <>
@@ -191,6 +242,16 @@ export function FeedScreen({
               Shuffle
             </button>
           )}
+          <button
+            ref={searchButtonRef}
+            type="button"
+            aria-haspopup="dialog"
+            aria-keyshortcuts="/"
+            onClick={openSearch}
+            className="header-button"
+          >
+            Search
+          </button>
           <button
             type="button"
             aria-haspopup="dialog"
@@ -291,9 +352,23 @@ export function FeedScreen({
         </Suspense>
       )}
 
+      {/* Before the card view, so on a direct load of a card opened from search
+          the card's dialog is shown modal last and sits on top. */}
+      {searchOpen && (
+        <Suspense fallback={null}>
+          <SearchScreen
+            initialQuery={searchQuery}
+            returnFocusTo={searchReturnFocus}
+            onFocusReturned={clearSearchReturnFocus}
+            onOpen={openFromSearch}
+            onClose={() => leave('/')}
+          />
+        </Suspense>
+      )}
+
       {cardId && (
         <Suspense fallback={null}>
-          <CardView id={cardId} onClose={() => leave('/')} />
+          <CardView id={cardId} onClose={() => leave(fromSearch ? searchPath(searchQuery) : '/')} />
         </Suspense>
       )}
     </>

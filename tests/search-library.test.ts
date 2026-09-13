@@ -231,6 +231,23 @@ describe('library search', () => {
     expect(counts.listeners).toBe(0);
   });
 
+  it('hands back the card each hit was matched from, and forgets a deleted one', async () => {
+    const card = makeCard({ title: 'Distributed caching', keywords: ['octopus'] });
+    await repo.putCard(card);
+    const { source, counts } = counted(repo);
+    search = new LibrarySearch(source, async () => inlineEngine());
+    expect(search.cardFor(card.id)).toBeUndefined();
+
+    const [hit] = (await search.query('octopus')).hits;
+    expect(search.cardFor(hit?.id as string)?.title).toBe('Distributed caching');
+
+    const before = counts.changes;
+    await repo.deleteCard(card.id);
+    await until(() => counts.changes > before);
+    await search.query('octopus');
+    expect(search.cardFor(card.id)).toBeUndefined();
+  });
+
   it('records one sync measure and one query measure, replaced rather than accumulated', async () => {
     await repo.putCard(makeCard({ keywords: ['octopus'] }));
     search = new LibrarySearch(repo, async () => inlineEngine());

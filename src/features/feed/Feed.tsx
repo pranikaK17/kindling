@@ -3,6 +3,7 @@ import {
   gridFor,
   neighbour,
   packMasonry,
+  pageFrom,
   tileHeight,
   visibleIndices,
 } from '@/core/algo/masonry';
@@ -426,23 +427,4 @@ export function Feed({
         })}
     </div>
   );
-}
-
-/** Page Up/Down: the tile in this column about one viewport away. */
-function pageFrom(
-  layout: MasonryLayout,
-  from: number,
-  direction: 1 | -1,
-  distance: number,
-): number {
-  const start = layout.placements[from];
-  if (!start) return from;
-  let current = from;
-  for (;;) {
-    const next = neighbour(layout, current, direction === 1 ? 'down' : 'up');
-    if (next === null) return current;
-    current = next;
-    const p = layout.placements[next];
-    if (p && Math.abs(p.y - start.y) >= distance) return current;
-  }
 }

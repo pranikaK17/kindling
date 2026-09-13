@@ -198,3 +198,22 @@ function nearestByCentre(
   // Ties go up, so moving back and forth does not drift down the page.
   return centre - (pb.y + pb.height / 2) <= pa.y + pa.height / 2 - centre ? before : after;
 }
+
+/** Page Up and Page Down (§9.2): the tile in this column about `distance` away. */
+export function pageFrom(
+  layout: MasonryLayout,
+  from: number,
+  direction: 1 | -1,
+  distance: number,
+): number {
+  const start = layout.placements[from];
+  if (!start) return from;
+  let current = from;
+  for (;;) {
+    const next = neighbour(layout, current, direction === 1 ? 'down' : 'up');
+    if (next === null) return current;
+    current = next;
+    const p = layout.placements[next];
+    if (p && Math.abs(p.y - start.y) >= distance) return current;
+  }
+}

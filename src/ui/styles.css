@@ -240,3 +240,45 @@ body {
 .feed-title[data-visible="true"] {
   opacity: 1;
 }
+
+/* ─── Search (§6.7) ────────────────────────────────────────────────────────── */
+
+/* A modal <dialog> like the card view, and its own scroll container: the grid
+   inside measures against it rather than the window. */
+.search-view {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--mode-ground);
+  color: var(--mode-ink);
+}
+
+.search-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--mode-ground);
+}
+
+.search-input {
+  display: block;
+  width: 100%;
+  border-radius: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  /* 16px: iOS Safari zooms the page into any focused field set smaller. */
+  font-size: 1rem;
+  color: inherit;
+  background: rgb(255 255 255 / 0.06);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12);
+}

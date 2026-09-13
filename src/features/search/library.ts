@@ -107,6 +107,13 @@ export class LibrarySearch {
     }
   }
 
+  /** The cards the index was last synced from, so a hit renders what was matched. */
+  private cards: ReadonlyMap<string, Card> = new Map();
+
+  cardFor(id: string): Card | undefined {
+    return this.cards.get(id);
+  }
+
   private async sync(): Promise<void> {
     const start = performance.now();
     try {
@@ -114,6 +121,7 @@ export class LibrarySearch {
       const docs = cards.map(toSearchDoc);
       const read = performance.now();
       const report = await (await this.engine).sync(docs);
+      this.cards = new Map(cards.map((c) => [c.id, c]));
       performance.clearMeasures('kindling:search-sync');
       performance.measure('kindling:search-sync', {
         start,
