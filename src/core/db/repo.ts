@@ -115,9 +115,42 @@ export interface Repository {
   allModes(): Promise<Mode[]>;
   putMode(mode: Mode): Promise<Id>;
 
+  // §9.4 restore
+  /**
+   * Write rows from a backup in one transaction. `choose` is handed the rows
+   * already stored under the same ids, tombstones included, and every stored
+   * mode, and returns the rows to write. It runs inside the transaction, as
+   * `setVisual`'s lock check does: a card edited while the archive was being
+   * read is compared as it now is.
+   */
+  importRows(incoming: LibraryRows, choose: MergePolicy): Promise<ImportResult>;
+
   // §7.2 repeat suppression
   recentlyShown(limit?: number): Promise<Id[]>;
   pushShown(ids: readonly Id[]): Promise<void>;
+}
+
+/** The rows a backup carries (§9.4). */
+export interface LibraryRows {
+  cards: Card[];
+  boards: Board[];
+  modes: Mode[];
+}
+
+/** What is stored, as a merge policy sees it: raw rows, tombstones included. */
+export interface StoredRows {
+  cards: ReadonlyMap<Id, Card>;
+  boards: ReadonlyMap<Id, Board>;
+  modes: readonly Mode[];
+}
+
+/** Must be pure and synchronous: it runs inside a transaction. */
+export type MergePolicy = (incoming: LibraryRows, stored: StoredRows) => LibraryRows;
+
+export interface ImportResult {
+  written: LibraryRows;
+  /** Stored cards the import overwrote, as they were before it. */
+  replaced: Card[];
 }
 
 export { SHOWN_WINDOW };
@@ -308,6 +341,57 @@ export class DexieRepository implements Repository {
   async putMode(mode: Mode): Promise<Id> {
     await this.database.modes.put(mode);
     return mode.id;
+  }
+
+  // ── Restore ──
+
+  async importRows(incoming: LibraryRows, choose: MergePolicy): Promise<ImportResult> {
+    const { cards, boards, modes, outbox } = this.database;
+    return this.database.transaction('rw', cards, boards, modes, outbox, async () => {
+      const [storedCards, storedBoards, storedModes] = await Promise.all([
+        cards.bulkGet(incoming.cards.map((c) => c.id)),
+        boards.bulkGet(incoming.boards.map((b) => b.id)),
+        modes.toArray(),
+      ]);
+      const byId = <T extends { id: Id }>(rows: readonly (T | undefined)[]): Map<Id, T> =>
+        new Map(rows.filter((r): r is T => r !== undefined).map((r) => [r.id, r]));
+      const stored: StoredRows = {
+        cards: byId(storedCards),
+        boards: byId(storedBoards),
+        modes: storedModes,
+      };
+
+      const chosen = choose(incoming, stored);
+      const written: LibraryRows = {
+        cards: chosen.cards.map((c) => Card.parse({ ...c, keywords: c.keywords.map(normalise) })),
+        boards: chosen.boards,
+        modes: chosen.modes,
+      };
+      await Promise.all([
+        cards.bulkPut(written.cards),
+        boards.bulkPut(written.boards),
+        modes.bulkPut(written.modes),
+      ]);
+
+      const at = Date.now();
+      const entry = (table: OutboxEntry['table'], rowId: Id): OutboxEntry => ({
+        id: newId(),
+        table,
+        rowId,
+        op: 'put',
+        at,
+      });
+      await outbox.bulkPut([
+        ...written.cards.map((c) => entry('cards', c.id)),
+        ...written.boards.map((b) => entry('boards', b.id)),
+        ...written.modes.map((m) => entry('modes', m.id)),
+      ]);
+
+      return {
+        written,
+        replaced: written.cards.flatMap((c) => stored.cards.get(c.id) ?? []),
+      };
+    });
   }
 
   // ── Repeat suppression ──

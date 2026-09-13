@@ -100,13 +100,31 @@ export const TEMPLATE_RATIO: Readonly<Record<QuoteTemplate, number>> = {
   steps: 3 / 5,
 };
 
+/**
+ * An absolute http(s) URL. `z.string().url()` alone accepts `javascript:` and
+ * `data:`, and a card's link becomes an `href` (features/feed/CardView.tsx).
+ * Every URL the app mints is http(s) already; a restored backup (§9.4) is the
+ * input that could carry another scheme.
+ */
+export const HttpUrl = z
+  .string()
+  .url()
+  .refine((s) => {
+    try {
+      const { protocol } = new URL(s);
+      return protocol === 'http:' || protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'must be an http or https URL');
+
 const ImageVisual = z.object({
   kind: z.literal('image'),
   source: VisualSource,
   /** Durable-store key for the original. Null when the source is refetchable. */
   originalKey: z.string().min(1).nullable(),
   /** Refetch address for replaceable sources. Null for shared/upload. */
-  remoteUrl: z.string().url().nullable(),
+  remoteUrl: HttpUrl.nullable(),
   variants: z.object({ grid: Variant, detail: Variant.nullable() }),
   /**
    * Intrinsic dimensions, required. §7.3: masonry heights are computed from
@@ -161,7 +179,7 @@ export const Card = z.object({
   deletedAt: DeletedAt,
 
   title: z.string().max(500),
-  url: z.string().url().nullable(),
+  url: HttpUrl.nullable(),
   note: z.string().max(10_000).nullable(),
 
   /**
@@ -371,6 +389,23 @@ export type OutboxEntry = z.infer<typeof OutboxEntry>;
 
 // ─── Export bundle (§9.4) ────────────────────────────────────────────────────
 
+/**
+ * Raster types a backup may carry: what `createImageBitmap` decodes somewhere.
+ * Never SVG, which can carry script, for the reason the image proxy refuses it
+ * (§9.3): restored bytes are served from this origin.
+ */
+export const BackupImageMime = z.enum([
+  'image/webp',
+  'image/avif',
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/bmp',
+  'image/heic',
+  'image/heif',
+]);
+export type BackupImageMime = z.infer<typeof BackupImageMime>;
+
 /** Export *is* the backup story, so it must be versioned and parseable. */
 export const ExportBundle = z.object({
   format: z.literal('kindling.export'),
@@ -379,7 +414,18 @@ export const ExportBundle = z.object({
   cards: z.array(Card),
   boards: z.array(Board),
   modes: z.array(Mode),
-  /** Manifest of the accompanying image folder: key -> relative path. */
-  images: z.record(z.string(), z.string()),
+  /**
+   * The image folder's manifest, by blob key. Keys are the storage keys
+   * themselves, so a restored card's visual needs no rewriting; `path` is
+   * derived from the key and checked, never trusted (ADR 0011).
+   */
+  images: z.record(
+    z.string(),
+    z.object({
+      path: z.string().min(1),
+      mime: BackupImageMime,
+      bytes: z.number().int().nonnegative(),
+    }),
+  ),
 });
 export type ExportBundle = z.infer<typeof ExportBundle>;
