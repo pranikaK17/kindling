@@ -49,13 +49,17 @@ const QUERY = 'octopus';
 const SAVED_TEXT = 'A quokka keeps the lighthouse lamp lit';
 
 /**
- * Event Timing, the app's search measures, and every showModal() — which
- * dialogs were already modal and whether a user action preceded it — on top of
- * check-feed's observers.
+ * The app's search measures, and every showModal() — which dialogs were
+ * already modal and whether a user action preceded it — on top of check-feed's
+ * observers.
+ *
+ * No Event Timing. Under CDP-dispatched input, Chrome 152 reported ~9,300
+ * keydown entries for ~50 keys, each with startTime 0 and a "duration" of the
+ * machine's uptime (LOG, Phase 4). Latency is timed from the input event's own
+ * timeStamp to the results painted, by the app's kindling:search-render.
  */
 const SEARCH_OBSERVERS = `(() => {
   const perf = window.__perf;
-  perf.events = [];
   perf.measures = [];
   perf.modals = [];
   const showModal = HTMLDialogElement.prototype.showModal;
@@ -69,10 +73,6 @@ const SEARCH_OBSERVERS = `(() => {
     });
     return showModal.call(this);
   };
-  try {
-    new PerformanceObserver((list) => list.getEntries().forEach((e) => perf.events.push({ name: e.name, d: e.duration, t: e.startTime })))
-      .observe({ type: 'event', buffered: true, durationThreshold: 16 });
-  } catch (e) { perf.eventUnsupported = true; }
   new PerformanceObserver((list) => list.getEntries().forEach((e) => {
     if (e.name.startsWith('kindling:search')) perf.measures.push({ name: e.name, d: e.duration, t: e.startTime, detail: e.detail });
   })).observe({ type: 'measure', buffered: true });
@@ -607,7 +607,6 @@ try {
     .slice(1)
     .map((m) => m.d)
     .sort((a, b) => a - b);
-  const events = typing.events.map((e) => e.d).sort((a, b) => a - b);
   metrics.warm = {
     renders: warm.length,
     keystrokeToResultsMedianMs: ms(percentile(warm, 0.5)),
@@ -616,17 +615,6 @@ try {
       typing.measures.filter((m) => m.name === 'kindling:search-query').at(-1)?.detail.engineMs,
     ),
   };
-  metrics.events = typing.eventUnsupported
-    ? 'Event Timing unsupported'
-    : {
-        over16ms: events.length,
-        longestMs: ms(events.at(-1) ?? 0),
-        p95Ms: ms(percentile(events, 0.95)),
-        slowest: typing.events
-          .sort((a, b) => b.d - a.d)
-          .slice(0, 3)
-          .map((e) => `${e.name} ${round(e.d)}ms`),
-      };
 
   // ── 9. Reload and direct load ──
   // window.__perf is per document: keep each page's dialogs before leaving it.
@@ -705,7 +693,6 @@ try {
 
   console.log('\nFirst use:', metrics.firstUse);
   console.log('Later queries:', metrics.warm);
-  console.log('Event Timing, events over 16ms:', metrics.events);
   const failed = results.filter((r) => !r.pass).length;
   console.log(
     `\n${results.length - failed}/${results.length} search checks passed in ${browser}, emulating a ${PHONE.width}×${PHONE.height} phone at ${CPU_THROTTLE}× CPU throttle on the main thread (workers are not throttled; an approximation of a mid-tier Android, not one)`,
