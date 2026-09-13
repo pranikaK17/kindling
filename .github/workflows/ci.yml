@@ -79,6 +79,14 @@ jobs:
       - name: Search in Chromium
         run: npm run check:search -- --no-build
 
+      # Backup and restore (§9.4), through the app's own buttons: the same
+      # library backed up and downloaded, the origin cleared, the file restored
+      # through the file input, and every row, every picture's bytes in each
+      # storage tier, and nine cards as drawn compared with before. Export and
+      # restore times are reported, not gated.
+      - name: Backup and restore in Chromium
+        run: npm run check:backup -- --no-build
+
       - name: Share target survived into the manifest
         run: |
           node --input-type=module -e "
