@@ -10,6 +10,116 @@ what was deliberately deferred, and any deviation from
 
 ---
 
+## 2026-09-13 — Phase 5, part 1: backup (export and import, §9.4)
+
+**Status** export and import complete; `check:backup` 20/20 on two consecutive
+runs; `check:feed` 30/30 and `check:search` 35/35 on the new build; 353 tests,
+both typecheck projects, biome and `check:docs` clean · **ADRs**
+[0011](./adr/0011-backup-is-one-zip-merged-by-id.md) (the format, the merge,
+what a restore refuses)
+
+### Agreed before building
+
+Asked at the start of the phase: export and import first, as §9.4 makes them
+the backup story; the manifest icons checked rather than redrawn; and the run
+on a real Android phone left to the user, since there is no device here.
+
+### Problems found in the PRD
+
+1. **"A single JSON bundle plus an image folder" cannot leave a browser as a
+   folder on a phone.** Android has no directory picker. One ZIP holds both;
+   unzipped, it is exactly the bundle and folder §9.4 describes (ADR 0011).
+2. **What a backup holds is unspecified.** Live cards, boards and modes, and
+   every stored picture from both tiers. Not tombstones, jobs, the §7.2 shown
+   list, the outbox or localStorage settings. Variants go in because for a
+   remote image they are the only copy of the picture the card was drawn with.
+3. **What a restore does to an existing library is unspecified.** Merge by id:
+   the later `updatedAt` wins inside the write transaction, a tie keeps the
+   stored copy, nothing is deleted, and seeded modes match by name too, since
+   every device seeds its own under its own ids.
+4. **§9.3 names the scraper as the only attack surface; "importable on any
+   device" adds a second.** A restore refuses an archive whole on its container,
+   CRCs, declared sizes, schema, key scoping, derived paths and sniffed types,
+   before writing anything.
+5. **Enrichment can change a restored card's picture**, against "appearance
+   survives the round trip". A restore never queues `enrich`.
+6. **F-13's "rasterise via satori only on export"** is a different export,
+   sharing a card as an image. Not built.
+7. **`ExportBundle` existed in `models.ts` with no writer**, mapping key to path.
+   It now maps key to path, type and size; no bundle had ever been written.
+8. **CLAUDE.md flagged OPFS as the staging tier.** Nothing needs staging: the
+   export composes one Blob from the stored Blobs, and restore slices the File.
+
+### Built
+
+| Area | Files |
+|---|---|
+| ZIP container | `core/algo/zip.ts` — CRC-32, a STORE writer that plans headers around Blobs it never reads, a STORE and DEFLATE reader that trusts the central directory; no ZIP64 |
+| Bundle rules | `features/backup/bundle.ts` — keys a card names, key scoping, the tier predicate, derived paths, type sniffing, consistency |
+| Merge policy | `features/backup/merge.ts` — pure, run inside `Repository.importRows` |
+| Export, restore | `features/backup/export.ts`, `restore.ts` |
+| Screen | `features/backup/BackupScreen.tsx` at `/backup`, linked from the view sheet beside Diagnostics; two taps to save, Web Share offered where files can be shared |
+| Schema | `HttpUrl` for `Card.url` and `remoteUrl`; `BackupImageMime`; `ExportBundle.images` |
+| Browser check | `scripts/check-backup.mjs`, `npm run check:backup`, and a CI step after search |
+
+### Verified
+
+- **353 tests across 19 suites** (+1 skipped): 21 new in `zip.test.ts`, 46 in
+  `backup.test.ts`. The ZIP reader and writer round-trip arbitrary entries;
+  Info-ZIP's `unzip -t` verifies an archive the writer produced; the reader
+  reads what `zip` streams to a pipe — DEFLATE, with data descriptors. The merge
+  policy is property-tested to write exactly the newer rows, to find nothing
+  the second time, and to converge when two devices restore each other's
+  backups.
+- **Mutation testing.** Thirteen deliberate bugs in the backup code, each run
+  against the tests. The first pass caught eleven. One survivor was an
+  equivalent mutant: export parsed every row and then parsed the bundle, which
+  parses the rows again, so the first parse was deleted. The other was a real
+  gap: nothing tested that a replaced copy's original survives when the newer
+  copy no longer names it, so a test was added. Second pass: 13/13. One
+  mutation in the browser — every restored picture stored as durable — failed
+  three checks of `check:backup`, which is the tier split Node cannot see.
+- **`check:backup` 20/20, twice**, in Chrome 152 on an emulated phone: the
+  2,000-card library with 2 boards, a mode of the user's and 1,227 pictures
+  (26 originals, 1,201 variants) backed up through the screen, downloaded,
+  the origin cleared, the file restored through the file input. Every card row
+  identical, every picture's SHA-256 identical in its own tier, the service
+  worker serving a restored variant, nine cards drawn identically, and a second
+  restore changing nothing. Archive 139.6MB, bundle 2.16MB. Export 6.9s and
+  7.2s, restore 9.8s and 10.5s, at 4× CPU throttle on synthetic pictures with a
+  median of 110KB; reported, not gated.
+- **Initial JS** 139,049 bytes gzipped (+404); the backup screen, ZIP code and
+  merge are a 6.5KB lazy chunk, and `check:backup` confirms none of it loads
+  with the feed.
+- **Icons.** `maskable-512.png` is byte-identical to `icon-512.png`. Decoded,
+  the mark's farthest pixel is 192.5px from centre against the maskable safe
+  zone's 204.8px radius, and 72.5px against 76.8px at 192. The ground is
+  #0b0b0f, the manifest's background and theme colour. The icons stand.
+
+### Bugs found
+
+1. **The equivalent mutant above**: a redundant parse on the export path.
+2. **The untested original above.**
+3. **TypeScript 5.9 types `Uint8Array` over `ArrayBufferLike`**, which is not a
+   `BlobPart`. The archive planner types its headers `Uint8Array<ArrayBuffer>`.
+4. **`Card.url` accepted `javascript:`.** Unreachable before now: every URL
+   came through `parseUrl`. A backup is the first input that could carry one
+   into an `href`.
+
+### Not verified, or deferred
+
+- Nothing has run on a real phone: not the share target, not the Back gesture,
+  not a download or a restore of a backup there.
+- Export and restore times on real pictures, and memory use beyond a 140MB
+  archive.
+- The Share button: headless Chrome does not exercise `navigator.share`.
+- ZIP64. A library of ~1MB screenshots reaches 4GB near 3,500 cards; the
+  refusal says why.
+- A restored card saved before its enrichment ran stays unenriched.
+- The manifest has no `id` (it defaults to `start_url`) and no `screenshots`,
+  which Chrome on Android uses for its richer install sheet. Unchanged.
+- Mode editing and the boards UI: not started.
+
 ## 2026-09-12 — Phase 4: search
 
 **Status** complete 2026-09-13: algorithms, worker and UI built; `check:search`

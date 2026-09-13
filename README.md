@@ -4,9 +4,10 @@ A browsable, visual memory for the things you save. Local-first, single-user,
 offline-capable. See [`kindling-prd (1).md`](./kindling-prd%20%281%29.md) for the
 product spec; this README covers how the code is put together.
 
-**Status: Phase 4 complete** — foundations, storage, the PWA platform layer,
-capture, the image pipeline, the feed, and search. You can save things, give
-them pictures, browse them, and find them again by the words you gave them.
+**Status: Phase 4 complete; Phase 5 under way** — foundations, storage, the PWA
+platform layer, capture, the image pipeline, the feed, search, and backup. You
+can save things, give them pictures, browse them, find them again by the words
+you gave them, and take the whole library to another device.
 
 ## Run it
 
@@ -18,15 +19,17 @@ npm run dev        # SW enabled, and /api/* served from the real handlers
 ```bash
 npm run typecheck     # both projects: app (DOM) and api (server-only, no DOM)
 npm run lint          # biome
-npm test              # vitest: 286 tests, against fake-indexeddb
+npm test              # vitest: 353 tests, against fake-indexeddb
 npm run build         # tsc -b && vite build
 npm run check:worker  # the image and search workers in real Chromium
 npm run check:feed    # the feed in real Chromium: 2,000 cards on an emulated phone
 npm run check:search  # search in real Chromium, over the same library and phone
+npm run check:backup  # back up that library, clear the origin, restore it, compare
 npm run check:docs    # links resolve, every ADR referenced
 ```
 
-Home is the feed. `/diagnostics`, linked from the view sheet, shows which storage
+Home is the feed. `/backup` and `/diagnostics` are linked from the view sheet.
+`/diagnostics` shows which storage
 tier is live, whether a persistence grant was given, whether the share target is
 actually registered, and how many pipeline jobs are pending or failed — all
 invisible in normal operation, and kept off home because counts there are what
@@ -63,7 +66,7 @@ Four tiers, each chosen for what happens when it is lost.
 | `localStorage` | theme, active mode, session seed | a preference resets |
 | IndexedDB (Dexie) | cards, boards, modes, jobs, **irreplaceable** image originals | data loss — must not happen |
 | Cache API | derived variants, refetchable remote images, app shell | a cache miss, recomputed |
-| OPFS | *(unused; candidate for export staging)* | — |
+| OPFS | *(unused: a backup is assembled from the stored Blobs, with nothing staged; [ADR 0011](./docs/adr/0011-backup-is-one-zip-merged-by-id.md))* | — |
 
 Two things are worth understanding before changing any of it:
 
@@ -240,9 +243,24 @@ results in the order the app's own `search.ts` computes in Node, keyboard and
 touch, one Escape closing one dialog, results that do not count as views, a new
 save found by the next search, and no layout shift.
 
+## Backup
+
+There is no sync, so a backup is the only copy of the library that leaves the
+device (§9.4). The Backup screen, linked from the view sheet, writes every card,
+board, mode and stored picture to one ZIP: `kindling.json`, readable without the
+app, beside an `images/` folder. Restoring it on any device merges it by card
+id: the more recently changed copy of a card wins, nothing is deleted, and every
+card looks exactly as it did. A restore checks the whole archive before writing
+anything, and refuses it whole if any part is wrong. See
+[ADR 0011](./docs/adr/0011-backup-is-one-zip-merged-by-id.md).
+
+`npm run check:backup` backs up the feed check's 2,000-card library through that
+screen in Chromium, clears the origin, restores the download, and compares every
+row, the bytes of every picture in each storage tier, and nine cards as drawn.
+
 ## Next
 
-Phase 5 — PWA. The share target, service worker, offline shell and quota
-handling landed with Phase 0; what remains is export and import (§9.4), real
-icons, and a first run on a real phone, which neither the feed nor search has
-had.
+Phase 5 — PWA, continued. Export and import have landed, and the manifest icons
+are checked: the maskable mark sits inside the safe zone. What remains is mode
+editing, the boards UI, and a first run on a real phone, which neither the feed,
+search nor backup has had.

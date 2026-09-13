@@ -11,7 +11,9 @@ referenced throughout the code by section (`§7.1`) and requirement (`F-9`) tags
 When a comment cites a tag, that tag is the source of truth for intent.
 
 Phases 0–4 are complete: foundations, storage, the PWA platform layer, capture,
-the image pipeline, the feed, and search.
+the image pipeline, the feed, and search. Phase 5 (PWA) is under way: export
+and import (§9.4) have landed; mode editing, boards and a run on a real phone
+have not.
 
 ## Commands
 
@@ -27,6 +29,7 @@ npm run check:docs       # links resolve, every ADR referenced, numbering gaples
 npm run check:worker     # the image and search workers in real Chromium (add -- --network for /api/image)
 npm run check:feed       # the feed in real Chromium against the production build (builds first; -- --no-build to reuse dist/)
 npm run check:search     # search in real Chromium, same library and phone as check:feed (same flags)
+npm run check:backup     # back up, clear the origin, restore, compare, in real Chromium (same flags)
 ```
 
 Single test file or single test:
@@ -82,7 +85,7 @@ Feature-sliced, not layer-sliced. The parts that need reading across files:
 | `localStorage` | theme, active mode, session seed | a preference resets |
 | IndexedDB (Dexie) | all records + **irreplaceable** image originals | data loss |
 | Cache API | derived variants, refetchable remotes, app shell | a cache miss |
-| OPFS | unused; candidate for export staging | — |
+| OPFS | unused; export needs no staging (ADR 0011) | — |
 
 `core/storage/settings.ts` is `localStorage` and is **only** for values read
 before first paint (the theme is read by an inline script in `index.html`).
@@ -259,6 +262,46 @@ lists the PRD gaps it answers. What holds `core/algo/search.ts`,
 `check:search` measures latency from the input event's `timeStamp` to results
 painted (`kindling:search-render`). It has no Event Timing: under CDP input,
 Chrome reported thousands of phantom keydown entries with `startTime` 0.
+
+### Backup (§9.4)
+
+ADR 0011 has the format, the merge and what a restore refuses. What holds
+`core/algo/zip.ts`, `features/backup/` and `Repository.importRows` together:
+
+- **A backup is one ZIP: `kindling.json` first, then `images/{key}.{ext}`.**
+  Keys are the storage keys cards already name, so a restored visual is never
+  rewritten. `zip.ts` writes STORE only and reads STORE and DEFLATE. There is
+  no ZIP64: an archive over 4GB or 65,534 entries is refused, never written.
+- **Nothing is staged.** Export composes one Blob from the stored Blobs and
+  reads them only for the CRC; restore slices the chosen File. Do not copy the
+  pictures into an ArrayBuffer to build an archive.
+- **A restore refuses whole, before writing anything**: the container, each
+  entry's CRC and declared size (under ceilings, checked while inflating), the
+  schema, then consistency — every picture belongs to a card that names it,
+  under that card's own key prefix, at the path its key derives, with bytes
+  that sniff as the declared raster type. SVG is not a backup type. Pictures
+  are written before rows, and deleted if the rows are not.
+- **Rows merge by id inside `importRows`' transaction.** The later `updatedAt`
+  wins, a tie keeps the stored copy, nothing is deleted, and seeded modes also
+  match by name. The policy is `features/backup/merge.ts`, pure and synchronous
+  because it runs inside the transaction; `tests/backup.test.ts` property-tests
+  that it is idempotent and converges.
+- **A restore never queues `enrich`.** A restored card must look as it did, so
+  only `derive-variants` and `ocr` are queued, for cards holding originals.
+- **Tiers on restore follow the save path**: an original from a source
+  `isReplaceable` rejects is durable, every variant evictable (`isDurableKey`).
+  Cleanup never deletes an original.
+- **Card links and remote-image URLs are `HttpUrl`.** `z.string().url()`
+  accepts `javascript:`, and a backup is untrusted input that reaches an `href`.
+- **Bump `ExportBundle.version` when the bundle gains a field or a table**, and
+  keep restore accepting every earlier version: a user's oldest backup must
+  still restore. Zod strips unknown keys, so without the bump an older app would
+  restore a newer backup and silently drop what it cannot parse. A new table of
+  user data is in no backup until it is added to the bundle.
+
+`npm run check:backup` drives the Backup screen in Chromium over the feed
+check's library, and compares every row and every picture's SHA-256 per tier.
+Extend it when the bundle gains a table.
 
 ### The image pipeline (§7.7)
 
