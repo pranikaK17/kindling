@@ -12,8 +12,9 @@ what was deliberately deferred, and any deviation from
 
 ## 2026-09-12 — Phase 4: search
 
-**Status** in progress: CI verified, algorithms and worker built and checked in
-Chromium; the search UI and its browser check are next · **ADRs**
+**Status** in progress, checkpointed 2026-09-13: CI verified; algorithms, worker
+and UI built; `check:search` 33/34 with one failure open (below) and not yet in
+CI · **ADRs**
 [0010](./adr/0010-search-index-rebuilt-in-a-worker.md) (the index's lifetime)
 
 ### CI ran for the first time
@@ -120,6 +121,79 @@ reports timing rather than gating it.
 4. **Destructuring `releaseProxy` from a dynamic `import('comlink')` widens its
    unique symbol type to `symbol`**, which cannot index the proxy. Read from the
    module namespace instead.
+
+### The search UI
+
+| Area | Files |
+|---|---|
+| Entry | `FeedScreen.tsx` — a Search button and the `/` shortcut in the header; no counts (F-18) |
+| Screen | `features/search/SearchScreen.tsx` — a modal `<dialog>` over the inert feed, at `/search?q=…`; the query is mirrored with `replaceState`, so typing does not re-render the feed |
+| Results | `features/search/ResultsGrid.tsx` — the feed's `Tile` and masonry geometry in the dialog's scroll container; remounted per result set; no views |
+| Card | the feed's `CardView`, at `/card/{id}?from=search&q=…`, so Back returns to the same results |
+| Shared | `pageFrom` moved from `Feed.tsx` into `core/algo/masonry.ts`; `LibrarySearch.cardFor` |
+
+Designed in from reading the code rather than found by the browser, and then
+verified by it:
+
+- **The feed's focus return would have fired for a card opened from search**,
+  focusing a tile hidden behind the dialog and scrolling the page to it — the
+  Phase 3 bug in a new place. `FeedScreen` routes the return by where the card
+  was opened.
+- **Tiles are placed with `transform`, which the Layout Instability API does not
+  count.** A result that slid between result sets would be a jump CLS never
+  records, so the grid remounts per result set and `check:search` compares
+  tile rectangles as well as CLS.
+- **A focus-return request that outlived the grid** would pull focus off the
+  search field on the next keystroke; the grid reports it used, and the parent
+  clears it.
+
+### `check:search`
+
+`scripts/check-search.mjs`: the production build, the same seeded 2,000 cards
+and emulated phone as `check:feed` (the library moved to `scripts/lib/library.mjs`
+byte for byte; `check:feed` 30/30 after the move), expected results computed in
+Node by the app's own `search.ts`. First run, Chrome 152 on macOS, main thread
+throttled 4× (the worker is not): **33/34**.
+
+Passing: nothing search-related loads before search opens, and the
+`SearchScreen` chunk and search worker do once it does; `/` opens search with
+the field focused; results for exact, typo (`lighthose`), number (`seed 1234`,
+all 2,000 cards) and prefix (`embe`) queries match Node's order; zero layout
+shift including shifts that followed input, and tiles that do not move; F-18 on
+home and search; the keyboard path — field to grid, arrows, Enter to
+`/card/{id}` over the results, Escape back to the same tile, ArrowUp to the
+field, Escape clears, Escape closes and focuses the Search button; the feed
+underneath keeps its scroll position, order and single ranking; result cards
+gain no views and an opened one gains exactly one open; touch; a card saved
+through the save screen is found by the next search, the index re-syncing with
+one changed card; reload on `/search?q=`; no page errors.
+
+| Measure | Result |
+|---|---|
+| First use: IndexedDB read and projection (throttled) | 45.6ms |
+| First use: index 2,000 cards in the worker (unthrottled) | 24.3ms |
+| First use: total sync | 80.5ms |
+| First keystroke to results painted | 40.3ms |
+| Later keystrokes to results painted, 57 renders | median 32.5ms, p95 129.2ms |
+| Re-sync after a save | 1 card changed, 5ms in the worker |
+| Initial JS | 138,632 bytes (135.3KB), +549 bytes; `SearchScreen` chunk 5.6KB gzipped |
+
+The entry chunk contains none of "Search your library", `kindling:search`,
+`kindling-search`, "search worker failed", `FUZZY` or "trigram". It names the
+`SearchScreen` chunk once (the lazy import) and `observeLibraryChanges` once
+(the repository, which is in the entry chunk already).
+
+### Open at this checkpoint
+
+1. **Failing: a direct load of `/card/{id}?from=search&q=…`, then Escape, lands
+   on `/`** instead of the results. Both dialogs open. Suspected: the card view
+   and the search screen are separate lazy chunks, so whichever loads last is
+   the topmost modal, and Escape then closes search. Unconfirmed.
+2. **`check:search`'s Event Timing figures are wrong** (65,524,872ms per
+   keydown), probably from the timestamps on CDP-dispatched key events. Never
+   gated; nothing has been claimed from them.
+3. **`check:search` is not in CI yet**, held back until it passes, so `main`
+   stays green.
 
 ---
 
