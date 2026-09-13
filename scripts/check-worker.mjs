@@ -63,7 +63,10 @@ const chrome = spawn(
     ...(process.env.CI ? ['--no-sandbox'] : []),
     'about:blank',
   ],
-  { stdio: 'ignore' },
+  // detached: its own process group, so killing -pid reaches Chrome's
+  // renderer, GPU and zygote children too (LOG Phase 4: killing the top
+  // process alone left them writing into the profile dir after "exit").
+  { stdio: 'ignore', detached: true },
 );
 
 let exitCode = 1;
@@ -167,13 +170,25 @@ try {
 } catch (error) {
   console.error(error);
 } finally {
-  // Chrome keeps writing its profile for a moment after SIGTERM. Deleting the
-  // directory before it exits races that write and throws ENOTEMPTY — which
-  // exited non-zero after every check had passed.
+  // Chrome keeps writing its profile for a moment after SIGTERM, and its
+  // renderer/GPU/zygote children outlive it unless the whole process group
+  // is killed. Deleting the directory too soon races that write and throws
+  // ENOTEMPTY — which exited non-zero after every check had passed.
   const exited = new Promise((resolve) => chrome.once('exit', resolve));
-  chrome.kill();
+  try {
+    process.kill(-chrome.pid, 'SIGKILL');
+  } catch {
+    chrome.kill('SIGKILL');
+  }
   await Promise.race([exited, sleep(3_000)]);
+  await sleep(300);
   await server.close();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  // Best-effort: a leftover temp profile is not worth failing a check that
+  // already got its answer.
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  } catch (error) {
+    console.warn(`[check-worker] could not remove ${profile}: ${error.message}`);
+  }
   process.exit(exitCode);
 }
