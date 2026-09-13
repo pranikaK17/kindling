@@ -17,7 +17,8 @@
     "test:watch": "vitest",
     "check:docs": "node scripts/check-docs.mjs",
     "check:worker": "node scripts/check-worker.mjs",
-    "check:feed": "node scripts/check-feed.mjs"
+    "check:feed": "node scripts/check-feed.mjs",
+    "check:search": "node scripts/check-search.mjs"
   },
   "dependencies": {
     "comlink": "^4.4.2",
