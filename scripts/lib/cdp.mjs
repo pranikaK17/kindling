@@ -2,9 +2,7 @@
  * A Chrome DevTools Protocol session for the browser checks: headless Chrome,
  * driven with Node's built-in fetch and WebSocket, no Playwright.
  *
- * check-search.mjs uses it. check-feed.mjs predates it and carries the same
- * session inline; moving that here is a mechanical follow-up, not a change in
- * behaviour.
+ * check-feed.mjs and check-search.mjs share it.
  */
 
 import { spawn } from 'node:child_process';

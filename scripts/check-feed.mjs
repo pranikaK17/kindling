@@ -15,7 +15,7 @@
  * headless Chromium rasterises in software. Treat frame timings as relative.
  *
  * No Playwright dependency: DevTools protocol over Node's built-in WebSocket,
- * as in check-worker.mjs.
+ * through the session in scripts/lib/cdp.mjs that check-search.mjs shares.
  *
  *   npm run check:feed                  # vite build, then check
  *   npm run check:feed -- --no-build    # use the existing dist/ (CI, after Build)
@@ -24,11 +24,9 @@
  *   npm run check:feed -- --headed      # watch it
  */
 
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
 import { build, createServer, preview } from 'vite';
+import { findChrome, launch, sleep } from './lib/cdp.mjs';
 import {
   CARD_COUNT,
   OBSERVERS,
@@ -59,21 +57,11 @@ const CLS_BUDGET = 0.05;
 const DOM_LIMIT = 1400;
 const FRAME_SLOW_MS = 25;
 
-const chromePath = [
-  process.env.CHROME_PATH,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/google-chrome-stable',
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-].find((p) => p && existsSync(p));
-
-if (!chromePath) {
+// Before building: without a browser there is nothing to check.
+if (!findChrome()) {
   console.error('No Chrome or Chromium found. Set CHROME_PATH.');
   process.exit(2);
 }
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ── In-page functions (serialised; never run in Node) ───────────────────────
 
@@ -233,158 +221,31 @@ const port = 4400 + Math.floor(Math.random() * 400);
 const server = await preview({ preview: { port, host: '127.0.0.1' }, logLevel: 'warn' });
 const origin = server.resolvedUrls.local[0].replace(/\/$/, '');
 
-const profile = mkdtempSync(join(tmpdir(), 'kindling-feed-'));
-const debugPort = 9300 + Math.floor(Math.random() * 500);
-const chrome = spawn(
-  chromePath,
-  [
-    ...(headed ? [] : ['--headless=new']),
-    `--remote-debugging-port=${debugPort}`,
-    `--user-data-dir=${profile}`,
-    `--window-size=${PHONE.width},${PHONE.height}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--hide-scrollbars',
-    ...(process.env.CI ? ['--no-sandbox'] : []),
-    'about:blank',
-  ],
-  { stdio: 'ignore' },
-);
-
+let session = null;
 let exitCode = 1;
 try {
-  const devtools = `http://127.0.0.1:${debugPort}`;
-  let target = null;
-  for (let i = 0; i < 100 && !target; i += 1) {
-    try {
-      const res = await fetch(`${devtools}/json/new?about:blank`, { method: 'PUT' });
-      if (res.ok) target = await res.json();
-    } catch {
-      // DevTools not listening yet.
-    }
-    if (!target) await sleep(100);
-  }
-  if (!target) throw new Error('Chrome never exposed the DevTools protocol');
-  const { Browser: browser } = await (await fetch(`${devtools}/json/version`)).json();
-
-  const ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = reject;
+  session = await launch({
+    origin,
+    width: PHONE.width,
+    height: PHONE.height,
+    headed,
+    profilePrefix: 'kindling-feed-',
   });
+  const {
+    browser,
+    send,
+    once,
+    evaluate,
+    call,
+    waitFor,
+    navigate,
+    touch,
+    tap,
+    press,
+    pageErrors,
+    expectMissing,
+  } = session;
 
-  let nextId = 0;
-  const pending = new Map();
-  const listeners = new Map();
-  const pageErrors = [];
-  /** A 404 for the blob this run deleted on purpose is the F-5 test, not a fault. */
-  let expectedMissing = null;
-
-  ws.onmessage = (event) => {
-    const msg = JSON.parse(event.data);
-    if (msg.id !== undefined) {
-      pending.get(msg.id)?.(msg);
-      pending.delete(msg.id);
-      return;
-    }
-    for (const fn of listeners.get(msg.method) ?? []) fn(msg.params);
-    if (msg.method === 'Runtime.exceptionThrown') {
-      const d = msg.params.exceptionDetails;
-      pageErrors.push(`exception: ${d?.exception?.description ?? d?.text}`);
-    } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
-      pageErrors.push(
-        `console.error: ${msg.params.args.map((a) => a.value ?? a.description).join(' ')}`,
-      );
-    } else if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') {
-      const { url = '', text } = msg.params.entry;
-      if (!(expectedMissing && url.includes(expectedMissing))) pageErrors.push(`${text} ${url}`);
-    }
-  };
-
-  const send = (method, params = {}) =>
-    new Promise((resolve, reject) => {
-      nextId += 1;
-      pending.set(nextId, (msg) =>
-        msg.error ? reject(new Error(`${method}: ${msg.error.message}`)) : resolve(msg.result),
-      );
-      ws.send(JSON.stringify({ id: nextId, method, params }));
-    });
-
-  const once = (method, timeout) =>
-    new Promise((resolve, reject) => {
-      const set = listeners.get(method) ?? new Set();
-      listeners.set(method, set);
-      const timer = setTimeout(() => {
-        set.delete(done);
-        reject(new Error(`timed out waiting for ${method}`));
-      }, timeout);
-      function done(params) {
-        clearTimeout(timer);
-        set.delete(done);
-        resolve(params);
-      }
-      set.add(done);
-    });
-
-  const evaluate = async (expression) => {
-    const reply = await send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (reply.exceptionDetails) {
-      throw new Error(
-        `page: ${reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text}`,
-      );
-    }
-    return reply.result.value;
-  };
-  const call = (fn, arg) =>
-    evaluate(`(${fn.toString()})(${arg === undefined ? '' : JSON.stringify(arg)})`);
-
-  const waitFor = async (label, fn, arg, predicate, timeout = 20_000) => {
-    const deadline = Date.now() + timeout;
-    let value;
-    while (Date.now() < deadline) {
-      value = await call(fn, arg);
-      if (predicate(value)) return value;
-      await sleep(150);
-    }
-    throw new Error(`timed out: ${label} (last: ${JSON.stringify(value)?.slice(0, 300)})`);
-  };
-
-  const navigate = async (path) => {
-    const loaded = once('Page.loadEventFired', 60_000);
-    await send('Page.navigate', { url: `${origin}${path}` });
-    await loaded;
-  };
-
-  const touch = (type, points) => send('Input.dispatchTouchEvent', { type, touchPoints: points });
-  const tap = async ({ x, y }) => {
-    await touch('touchStart', [{ x, y }]);
-    await sleep(60);
-    await touch('touchEnd', []);
-  };
-  const KEYS = {
-    Tab: 9,
-    Enter: 13,
-    Escape: 27,
-    ArrowLeft: 37,
-    ArrowUp: 38,
-    ArrowRight: 39,
-    ArrowDown: 40,
-  };
-  const press = async (key) => {
-    const base = {
-      key,
-      code: key,
-      windowsVirtualKeyCode: KEYS[key],
-      nativeVirtualKeyCode: KEYS[key],
-    };
-    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base });
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
-    await sleep(120);
-  };
   const tapElement = async (query) => {
     const point = await call(rectOf, query);
     if (!point) throw new Error(`nothing to tap: ${JSON.stringify(query)}`);
@@ -436,7 +297,8 @@ try {
     .find((c) => c.visual.kind === 'image' && c.visual.source === 'og');
   if (!f5Target)
     throw new Error('No refetchable image card in the first four positions; change SESSION_SEED');
-  expectedMissing = encodeURIComponent(f5Target.visual.variants.grid.key);
+  // A 404 for the blob this run deleted on purpose is the F-5 test, not a fault.
+  expectMissing(encodeURIComponent(f5Target.visual.variants.grid.key));
 
   // ── 2. Seed 2,000 cards with raw IndexedDB and the Cache API ──
   const seedStart = Date.now();
@@ -910,7 +772,6 @@ try {
   // ── 11. Nothing went wrong along the way ──
   check('No page exceptions or console errors', pageErrors.length === 0, pageErrors.slice(0, 10));
 
-  ws.close();
   const failed = results.filter((r) => !r.pass).length;
   console.log('\nRank durations this run (ms):', metrics.ranks);
   console.log(
@@ -921,11 +782,8 @@ try {
   console.error(error);
   for (const r of results.filter((x) => !x.pass)) console.error(`  failed: ${r.name}`);
 } finally {
-  const exited = new Promise((resolve) => chrome.once('exit', resolve));
-  chrome.kill();
-  await Promise.race([exited, sleep(3_000)]);
+  await session?.close();
   await server.close();
   await ssr.close();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   process.exit(exitCode);
 }
