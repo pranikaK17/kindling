@@ -70,6 +70,15 @@ jobs:
       - name: Feed in Chromium
         run: npm run check:feed -- --no-build
 
+      # Search, driven the same way over the same seeded library: results in
+      # the order Node computes with the app's own search.ts, the keyboard and
+      # touch paths through search and the card view, one Escape closing one
+      # dialog, results that are not views, a new save found by the next search,
+      # and no layout shift. Search latency is reported, not gated, for the
+      # reason above.
+      - name: Search in Chromium
+        run: npm run check:search -- --no-build
+
       - name: Share target survived into the manifest
         run: |
           node --input-type=module -e "
