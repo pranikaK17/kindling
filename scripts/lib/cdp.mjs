@@ -67,18 +67,32 @@ export async function launch({ origin, width, height, headed = false, profilePre
       ...(process.env.CI ? ['--no-sandbox'] : []),
       'about:blank',
     ],
-    { stdio: 'ignore' },
+    // detached: its own process group, so killing -pid reaches Chrome's
+    // renderer, GPU and zygote children too. Killing the top process alone
+    // left them writing into the profile dir after "exit", and rmSync's
+    // retries were not enough on the Ubuntu runner (ENOTEMPTY, LOG Phase 4).
+    { stdio: 'ignore', detached: true },
   );
 
   let ws = null;
   const close = async () => {
     ws?.close();
-    // Chrome writes its profile for a moment after SIGTERM; deleting the
-    // directory first races that write (check-worker.mjs found it).
     const exited = new Promise((resolve) => chrome.once('exit', resolve));
-    chrome.kill();
+    try {
+      process.kill(-chrome.pid, 'SIGKILL');
+    } catch {
+      chrome.kill('SIGKILL');
+    }
     await Promise.race([exited, sleep(3_000)]);
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    // A little more room for children to release their file handles, then
+    // clean up best-effort: a leftover temp profile is not worth failing a
+    // check that already got its answer.
+    await sleep(300);
+    try {
+      rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    } catch (error) {
+      console.warn(`[cdp] could not remove ${profile}: ${error.message}`);
+    }
   };
 
   try {
