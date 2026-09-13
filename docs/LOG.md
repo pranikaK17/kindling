@@ -12,9 +12,10 @@ what was deliberately deferred, and any deviation from
 
 ## 2026-09-12 — Phase 4: search
 
-**Status** in progress, checkpointed 2026-09-13: CI verified; algorithms, worker
-and UI built; `check:search` 33/34 with one failure open (below) and not yet in
-CI · **ADRs**
+**Status** complete 2026-09-13: algorithms, worker and UI built; `check:search`
+35/35 locally on three consecutive runs and in CI on the Ubuntu runner;
+`check:feed` 30/30; `check:worker` 21/21; 286 tests, both typecheck projects
+and biome clean · **ADRs**
 [0010](./adr/0010-search-index-rebuilt-in-a-worker.md) (the index's lifetime)
 
 ### CI ran for the first time
@@ -121,6 +122,34 @@ reports timing rather than gating it.
 4. **Destructuring `releaseProxy` from a dynamic `import('comlink')` widens its
    unique symbol type to `symbol`**, which cannot index the proxy. Read from the
    module namespace instead.
+5. **On a direct load of `/card/{id}?from=search`, one Escape closed the card
+   and search together** and landed on `/`. The checkpoint's hypothesis, that
+   lazy chunks decide which dialog is on top, was wrong. Probed in Chromium,
+   unthrottled and at 4×, three runs and two: search called `showModal()`
+   first, the card second, the card won the hit test and held focus, every
+   time. The cause is the HTML close-watcher rule: a modal dialog shown
+   without user activation joins the previous close-watcher group, and a close
+   request (Escape, or Back on Android) closes a whole group. Both dialogs
+   were shown during page load, so one Escape fired a non-cancelable `cancel`
+   on the card, then on search, whose `onClose` left to `/`. Opened from a
+   result, the card follows Enter or a tap and gets a group of its own, which
+   is why the in-session path always passed. `SearchScreen` now defers
+   `showModal()` while a card is above it. `check:search` records every
+   `showModal()` and asserts that none shown over another modal lacked user
+   activation; against the unfixed build it failed on exactly this show
+   (32/35, with the two direct-load checks).
+6. **`check:search`'s Event Timing figures were Chrome's phantoms, and the
+   metric is gone.** Dumped: 9,566 entries over 16ms on the last document,
+   9,354 of them `keydown` for about 50 keys sent. 9,307 had `startTime` 0,
+   processing start and end in the same millisecond at 20.49s, a distinct
+   `interactionId` each, and a duration of 74,172,968ms — the machine's
+   uptime, which is why the figure grew between sessions (65.5M at the
+   checkpoint). Passing `timestamp` to `Input.dispatchKeyEvent` changed
+   nothing, and two standalone probes with the check's emulation and throttle
+   produced no phantoms, so the trigger is not identified. Filtering them out
+   would still report numbers from a path shown to misbehave. Search latency
+   stays measured, from the input event's own `timeStamp` to results painted,
+   by `kindling:search-render`.
 
 ### The search UI
 
@@ -153,7 +182,9 @@ verified by it:
 and emulated phone as `check:feed` (the library moved to `scripts/lib/library.mjs`
 byte for byte; `check:feed` 30/30 after the move), expected results computed in
 Node by the app's own `search.ts`. First run, Chrome 152 on macOS, main thread
-throttled 4× (the worker is not): **33/34**.
+throttled 4× (the worker is not): **33/34**. After bugs 5 and 6 above:
+**35/35 on three consecutive runs**, the new check being the close-watcher
+assertion.
 
 Passing: nothing search-related loads before search opens, and the
 `SearchScreen` chunk and search worker do once it does; `/` opens search with
@@ -166,34 +197,60 @@ field, Escape clears, Escape closes and focuses the Search button; the feed
 underneath keeps its scroll position, order and single ranking; result cards
 gain no views and an opened one gains exactly one open; touch; a card saved
 through the save screen is found by the next search, the index re-syncing with
-one changed card; reload on `/search?q=`; no page errors.
+one changed card; reload on `/search?q=`; a direct load of a card opened from
+search shows the card as the one modal dialog, and Escape lands on the results
+focused on that card; every dialog shown over another in the run follows a
+user action; no page errors.
 
-| Measure | Result |
-|---|---|
-| First use: IndexedDB read and projection (throttled) | 45.6ms |
-| First use: index 2,000 cards in the worker (unthrottled) | 24.3ms |
-| First use: total sync | 80.5ms |
-| First keystroke to results painted | 40.3ms |
-| Later keystrokes to results painted, 57 renders | median 32.5ms, p95 129.2ms |
-| Re-sync after a save | 1 card changed, 5ms in the worker |
-| Initial JS | 138,632 bytes (135.3KB), +549 bytes; `SearchScreen` chunk 5.6KB gzipped |
+| Measure | Checkpoint run (33/34) | Final, third consecutive 35/35 |
+|---|---|---|
+| First use: IndexedDB read and projection (throttled) | 45.6ms | 42.6ms |
+| First use: index 2,000 cards in the worker (unthrottled) | 24.3ms | 23.1ms |
+| First use: total sync | 80.5ms | 76ms |
+| First keystroke to results painted | 40.3ms | 31.4ms |
+| Later keystrokes to results painted | median 32.5ms, p95 129.2ms (57 renders) | median 34.7ms, p95 110.4ms (56 renders) |
+| Re-sync after a save | 1 card changed, 5ms in the worker | 1 card changed, 3.7ms in the worker |
+| Initial JS, gzipped | 138,632 bytes (135.3KB) | 138,645 bytes (135.4KB), +562 over Phase 3 |
+| Lazy: `SearchScreen` chunk / search worker, gzipped | 5.6KB / — | 5,573 / 3,606 bytes |
 
 The entry chunk contains none of "Search your library", `kindling:search`,
 `kindling-search`, "search worker failed", `FUZZY` or "trigram". It names the
 `SearchScreen` chunk once (the lazy import) and `observeLibraryChanges` once
 (the repository, which is in the entry chunk already).
 
-### Open at this checkpoint
+### Resolved from the checkpoint
 
-1. **Failing: a direct load of `/card/{id}?from=search&q=…`, then Escape, lands
-   on `/`** instead of the results. Both dialogs open. Suspected: the card view
-   and the search screen are separate lazy chunks, so whichever loads last is
-   the topmost modal, and Escape then closes search. Unconfirmed.
-2. **`check:search`'s Event Timing figures are wrong** (65,524,872ms per
-   keydown), probably from the timestamps on CDP-dispatched key events. Never
-   gated; nothing has been claimed from them.
-3. **`check:search` is not in CI yet**, held back until it passes, so `main`
-   stays green.
+1. **The direct-load Escape bug** (bug 5 above): fixed by deferring
+   `SearchScreen`'s `showModal()` while a card is above it, and confirmed with
+   a check that fails on the unfixed build.
+2. **The Event Timing figures** (bug 6 above): the metric is gone, not fixed —
+   the trigger was never identified. Latency stays measured from the input
+   event's own `timeStamp`.
+3. **`check:search` is now in CI**, after "Feed in Chromium" in
+   `.github/workflows/ci.yml`. Passed 35/35 on the Ubuntu runner (run
+   [34743608288](https://github.com/pranikaK17/kindling/actions/runs/34743608288)),
+   after one more bug below.
+
+### CI in production: the process-group cleanup race
+
+`check:search`'s new CI step passed all 35 checks and then the job still
+failed: `rmSync` on Chrome's temp profile directory hit `ENOTEMPTY` on the
+Ubuntu runner. `chrome.kill()` only signals the top process; its renderer, GPU
+and zygote children survive it and keep writing into the profile directory,
+which the 3-second exit wait and `rmSync`'s built-in retries were not
+consistently enough to outlast on that runner. `check-worker.mjs` carries an
+identical, older instance of the same spawn-and-clean pattern, and hit the
+same error on the very next CI run once `check:search`'s fix moved the timing
+enough to expose it — 21/21 checks had already passed there too.
+
+Both scripts (and `scripts/lib/cdp.mjs`, which `check-search.mjs` and the
+newly-shared `check-feed.mjs` use) now spawn Chrome `detached: true`, its own
+process group, and close it with `SIGKILL` to `-pid` so every child dies with
+it, plus a short extra wait before deleting the profile. Cleanup failure is
+no longer fatal in either script: a leftover `/tmp` directory does not
+outweigh a check that already got its answer. Confirmed with two full CI
+runs after the fix: `check:worker` 21/21, `check:feed` 30/30, `check:search`
+35/35, all in the same job.
 
 ---
 

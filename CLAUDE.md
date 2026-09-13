@@ -10,8 +10,8 @@ feed rather than a list. `kindling-prd (1).md` is the specification and is
 referenced throughout the code by section (`§7.1`) and requirement (`F-9`) tags.
 When a comment cites a tag, that tag is the source of truth for intent.
 
-Phases 0–3 are complete: foundations, storage, the PWA platform layer, capture,
-the image pipeline, and the feed. Search is not built yet.
+Phases 0–4 are complete: foundations, storage, the PWA platform layer, capture,
+the image pipeline, the feed, and search.
 
 ## Commands
 
@@ -24,8 +24,9 @@ npm run lint:fix         # biome check --write
 npm test                 # vitest run — all suites
 npm run test:watch
 npm run check:docs       # links resolve, every ADR referenced, numbering gapless
-npm run check:worker     # the image worker in real Chromium (add -- --network for /api/image)
+npm run check:worker     # the image and search workers in real Chromium (add -- --network for /api/image)
 npm run check:feed       # the feed in real Chromium against the production build (builds first; -- --no-build to reuse dist/)
+npm run check:search     # search in real Chromium, same library and phone as check:feed (same flags)
 ```
 
 Single test file or single test:
@@ -43,7 +44,8 @@ npm run build && cat dist/assets/index-*.js | gzip -9 | wc -c
 ```
 
 Anything heavy — the job runner, the image worker, Comlink, the picker, image
-search — is reached only through dynamic `import()`. After adding a feature,
+search, the search screen with its index and worker — is reached only through
+dynamic `import()`. After adding a feature,
 grep the entry chunk to confirm a lazy module has not been pulled in by a
 static import (the Phase 2 LOG entry shows how).
 
@@ -213,6 +215,51 @@ the layout rules. What holds `features/feed/Feed.tsx` together:
   Change MMR's order only on purpose, and re-run the Wander simulation
   (`TUNE=1 npx vitest run tests/wander.test.ts`) when you do.
 
+### Search (§6.7, §7.5)
+
+ADR 0010 has the index's lifetime and the measurements; the Phase 4 LOG entry
+lists the PRD gaps it answers. What holds `core/algo/search.ts`,
+`core/workers/search-*` and `features/search/` together:
+
+- **The index is rebuilt per session, on first use, and never persisted.**
+  `LibrarySearch` starts the worker when search opens, not at boot. Cloning a
+  built index costs more than building it, so a stored one would load slower
+  and need invalidating on every tokenizer change. Do not add a postings table.
+- **It is kept current by diffing the whole library, not a change list.**
+  `Repository.observeLibraryChanges` (Dexie's `storagemutated`) only marks it
+  dirty; the next query reads every live card's projection and `sync` upserts
+  what changed and drops what is gone. Not an `updatedAt` watermark: `saveCard`
+  stamps before its awaits, so a concurrent write moves the watermark past a
+  save that has not committed, and that card is never indexed.
+- **The worker never opens Dexie** (the SW and image worker rule). The page
+  reads and sends projections. Every worker call races the worker's `error`
+  event, and `LibrarySearch` falls back to `inlineEngine()` once per session.
+- **Ranking is exact, and tests hold it to references.** BM25F with weights
+  3/2/1 (keywords, title, note), Lucene's non-negative IDF, the last term a
+  prefix while the query ends inside a word, and a trigram fallback only for a
+  term with no exact or prefix match. Ties break on `hashString(id)`, never
+  recency — search must not become F-16's reverse-chronological list.
+  `tests/search.test.ts` compares against a brute-force BM25F and a rebuild.
+- **Search spans the whole library** and ignores the active mode's filters.
+  **A result is not a view**; opening one is, through `markOpened`.
+- **A result set replaces the grid; it never rearranges it.** `ResultsGrid` is
+  keyed by result generation. Tiles are placed with `transform`, which the
+  Layout Instability API does not count, so a sliding tile is a jump CLS never
+  records.
+- **The query reaches the URL through `replaceState`, not the router**, so a
+  keystroke does not re-render the feed underneath.
+- **Never show a modal dialog over another without a user action.** A modal
+  `<dialog>` is a close watcher; one shown without user activation joins the
+  previous group, and one Escape or Android Back closes the whole group. On a
+  direct load of `/card/{id}?from=search` that closed the card and search
+  together, so `SearchScreen` defers `showModal()` while a card is above it.
+  `check:search` asserts the rule for every `showModal()` in its run.
+- **F-18 holds here:** no result count, on screen or announced.
+
+`check:search` measures latency from the input event's `timeStamp` to results
+painted (`kindling:search-render`). It has no Event Timing: under CDP input,
+Chrome reported thousands of phantom keydown entries with `startTime` 0.
+
 ### The image pipeline (§7.7)
 
 ADR 0006 has the full reasoning. The load-bearing rules:
@@ -236,8 +283,8 @@ ADR 0006 has the full reasoning. The load-bearing rules:
 ### `core/algo/`
 
 Pure functions: dHash, k-means, ThumbHash encoding, variant geometry, retry
-backoff, the F-9 selector, `mulberry32`, `hashString` — and ranking, MMR and
-BM25 as later phases land. No I/O, no framework imports, property-tested with
+backoff, the F-9 selector, `mulberry32`, `hashString`, ranking, MMR, masonry
+geometry, and search's tokenizer and BM25F index. No I/O, no framework imports, property-tested with
 `fast-check` in `tests/algo.test.ts`. Keep it that way; it is what makes the
 interesting parts of this codebase reviewable.
 
@@ -265,6 +312,13 @@ expected order is computed in Node; Chromium must match it. Its first runs found
 two focus bugs and a missing favicon that 249 unit tests had passed. CI gates its
 deterministic checks and only reports frame timing, which a shared runner cannot
 measure. Extend it when you add an interaction to the feed.
+
+`npm run check:search` does the same for search, over the same library and
+phone, sharing `scripts/lib/library.mjs` and the CDP session in
+`scripts/lib/cdp.mjs`. Expected results come from the app's own `search.ts` run
+in Node. Its first runs found a close-watcher bug that closed two dialogs with
+one Escape. The 4× throttle does not reach a worker (ADR 0010), so worker
+timings in either check are unthrottled.
 
 ## Security — `api/`
 

@@ -4,9 +4,9 @@ A browsable, visual memory for the things you save. Local-first, single-user,
 offline-capable. See [`kindling-prd (1).md`](./kindling-prd%20%281%29.md) for the
 product spec; this README covers how the code is put together.
 
-**Status: Phase 3 complete** — foundations, storage, the PWA platform layer,
-capture, the image pipeline, and the feed. You can save things, give them
-pictures, and browse them. Search is next.
+**Status: Phase 4 complete** — foundations, storage, the PWA platform layer,
+capture, the image pipeline, the feed, and search. You can save things, give
+them pictures, browse them, and find them again by the words you gave them.
 
 ## Run it
 
@@ -18,10 +18,11 @@ npm run dev        # SW enabled, and /api/* served from the real handlers
 ```bash
 npm run typecheck     # both projects: app (DOM) and api (server-only, no DOM)
 npm run lint          # biome
-npm test              # vitest: 250 tests, against fake-indexeddb
+npm test              # vitest: 286 tests, against fake-indexeddb
 npm run build         # tsc -b && vite build
-npm run check:worker  # the image worker in real Chromium
+npm run check:worker  # the image and search workers in real Chromium
 npm run check:feed    # the feed in real Chromium: 2,000 cards on an emulated phone
+npm run check:search  # search in real Chromium, over the same library and phone
 npm run check:docs    # links resolve, every ADR referenced
 ```
 
@@ -87,14 +88,15 @@ src/
     db/         Dexie schema + migrations, Zod models, repository + job-queue seams
     storage/    blob tiering, quota/eviction, localStorage tier
     platform/   capability detection, install prompt, boot sequence
-    algo/       pure functions — ranking, MMR, masonry, dHash, k-means, ThumbHash, F-9 selection
+    algo/       pure functions — ranking, MMR, masonry, dHash, k-means, ThumbHash, F-9 selection, tokenizer, BM25F index
     jobs/       the persistent job runner
-    workers/    the image worker and its Comlink client
+    workers/    the image and search workers and their Comlink clients
   features/
     capture/    share-target + paste parsing, type inference, optimistic save
     visual/     ladder, quote cards, pipeline handlers, image search, the picker
     feed/       home: epochs, virtualised masonry, tiles, card view, modes, views
-    search/ boards/                                       (Phase 4+)
+    search/     the search screen, its results grid, and the index's link to the library
+    boards/                                               (later)
   ui/
   sw.ts         service worker — share target + blob resolution
 api/
@@ -133,6 +135,7 @@ migration rather than a rewrite — see
 - [0007 — Keyword search is a picker, not an automatic rung](./docs/adr/0007-keyword-search-is-a-picker.md) *(deviates from PRD §6.2, §6.3, F-8; answers §12.5)*
 - [0008 — Ranking: §7.1 corrected by simulation, ranked once per epoch](./docs/adr/0008-ranking-deviations-and-epochs.md) *(deviates from PRD §7.1, §6.6, §7.2)*
 - [0009 — The feed is home, ungated, laid out from stored geometry](./docs/adr/0009-feed-as-home-and-layout-rules.md) *(deviates from F-14, §7.3; answers §12.1, §12.4)*
+- [0010 — The search index is rebuilt in a worker on first use, and synced by diff](./docs/adr/0010-search-index-rebuilt-in-a-worker.md) *(deviates from PRD §7.5)*
 
 ## Capture
 
@@ -221,7 +224,25 @@ days of browsing rather than from the PRD's formula, which as written surfaced
 an emulated phone: CLS 0, at most 150 elements through a 20,000px scroll,
 keyboard and touch, and the typeset fallback F-5 requires.
 
+## Search
+
+Search (§6.7) finds a card by the words you gave it — its keywords, title and
+note. A hand-rolled inverted index, ranked by BM25F, matches prefixes as you
+type and falls back to trigrams for a typo, in a Web Worker. It is built the
+first time a session searches, kept current by diffing the library, and never
+persisted; see [ADR 0010](./docs/adr/0010-search-index-rebuilt-in-a-worker.md).
+Results use the feed's own grid, in a dialog over the feed, which keeps its
+place; a result opened and closed returns to the same results and the same
+tile. Nothing on the screen counts anything (F-18).
+
+`npm run check:search` drives it in Chromium over the feed check's 2,000 cards:
+results in the order the app's own `search.ts` computes in Node, keyboard and
+touch, one Escape closing one dialog, results that do not count as views, a new
+save found by the next search, and no layout shift.
+
 ## Next
 
-Phase 4 — search: a hand-rolled inverted index with BM25, in a Web Worker
-(§6.7, §7.5).
+Phase 5 — PWA. The share target, service worker, offline shell and quota
+handling landed with Phase 0; what remains is export and import (§9.4), real
+icons, and a first run on a real phone, which neither the feed nor search has
+had.
