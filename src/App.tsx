@@ -6,13 +6,14 @@ import { useRoute } from '@/ui/router';
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 
 const Diagnostics = lazy(() => import('@/ui/Diagnostics'));
+const BackupScreen = lazy(() => import('@/features/backup/BackupScreen'));
 
 const CARD_PATH = /^\/card\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 /**
- * The feed is home (§12.1; ADR 0009). The save sheet and diagnostics are their
- * own routes; a card opens over the feed at `/card/{id}`, so Back closes it
- * and the feed underneath keeps its place.
+ * The feed is home (§12.1; ADR 0009). The save sheet, backup and diagnostics
+ * are their own routes; a card opens over the feed at `/card/{id}`, so Back
+ * closes it and the feed underneath keeps its place.
  */
 export function App() {
   const [state, setState] = useState<BootResult | null>(null);
@@ -58,6 +59,14 @@ export function App() {
           }}
         />
       </main>
+    );
+  }
+
+  if (path === '/backup') {
+    return (
+      <Suspense fallback={<main className="p-6 opacity-60">Opening…</main>}>
+        <BackupScreen onBack={() => leave('/')} />
+      </Suspense>
     );
   }
 

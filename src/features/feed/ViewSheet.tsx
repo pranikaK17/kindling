@@ -65,6 +65,7 @@ export default function ViewSheet({
   view,
   onChange,
   onSaveMode,
+  onBackup,
   onDiagnostics,
   onClose,
 }: {
@@ -72,6 +73,7 @@ export default function ViewSheet({
   view: Partial<ModeFilters>;
   onChange: (view: Partial<ModeFilters>) => void;
   onSaveMode: (name: string) => Promise<NameProblem | null>;
+  onBackup: () => void;
   onDiagnostics: () => void;
   onClose: () => void;
 }) {
@@ -226,13 +228,23 @@ export default function ViewSheet({
           )}
         </form>
 
-        <button
-          type="button"
-          onClick={onDiagnostics}
-          className="mt-8 text-xs underline underline-offset-4 opacity-50"
-        >
-          Diagnostics
-        </button>
+        <div className="mt-8 flex items-baseline gap-5">
+          {/* §9.4: there is no sync, so this is the only copy leaving the device. */}
+          <button
+            type="button"
+            onClick={onBackup}
+            className="text-sm underline underline-offset-4 opacity-80"
+          >
+            Backup
+          </button>
+          <button
+            type="button"
+            onClick={onDiagnostics}
+            className="text-xs underline underline-offset-4 opacity-50"
+          >
+            Diagnostics
+          </button>
+        </div>
       </div>
     </dialog>
   );

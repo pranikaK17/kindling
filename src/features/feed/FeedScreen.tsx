@@ -346,6 +346,7 @@ export function FeedScreen({
             view={view}
             onChange={setView}
             onSaveMode={saveMode}
+            onBackup={() => navigate('/backup')}
             onDiagnostics={() => navigate('/diagnostics')}
             onClose={() => setSheetOpen(false)}
           />
