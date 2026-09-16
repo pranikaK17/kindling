@@ -1,10 +1,21 @@
-import type { Card, Id, Visual } from '@/core/db/models';
+import type { Board, Card, Id, Visual } from '@/core/db/models';
 import { repo } from '@/core/db/repo';
+import { MAX_BOARD_NAME, checkBoardName, newBoard } from '@/features/boards/boards';
 import { splitKeywords } from '@/features/capture/SaveScreen';
 import { QuoteCard } from '@/features/visual/QuoteCard';
-import { Suspense, type SyntheticEvent, lazy, useEffect, useRef, useState } from 'react';
+import {
+  Suspense,
+  type SyntheticEvent,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { fallbackQuote } from './Tile';
+import type { NameProblem } from './modes';
 import { placeholderUrl } from './placeholder';
+import { BoardChips, nameProblemText } from './sheetParts';
 import { useImageChain } from './useImageChain';
 
 /**
@@ -189,6 +200,8 @@ export default function CardView({ id, onClose }: { id: Id; onClose: () => void 
               </a>
             )}
 
+            {stage.name === 'view' && <CardBoards card={card} />}
+
             <section aria-label="Picture" className="mt-8">
               {stage.name === 'view' && (
                 <button
@@ -278,6 +291,97 @@ export default function CardView({ id, onClose }: { id: Id; onClose: () => void 
         )}
       </div>
     </dialog>
+  );
+}
+
+/**
+ * §5: a card may belong to several boards. Toggled in place, and a new board
+ * can be made here and the card put on it in one step, so boards grow out of
+ * saving as modes do out of browsing (F-20).
+ */
+function CardBoards({ card }: { card: Card }) {
+  const [boards, setBoards] = useState<Board[] | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState('');
+  const [problem, setProblem] = useState<NameProblem | null>(null);
+
+  const load = useCallback(async () => {
+    const all = await repo.allBoards();
+    setBoards(all.sort((a, b) => a.createdAt - b.createdAt));
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (boards === null) return null;
+
+  const add = async (): Promise<void> => {
+    const found = checkBoardName(name, boards);
+    setProblem(found);
+    if (found) return;
+    const board = newBoard(name, Date.now());
+    await repo.putBoard(board);
+    await repo.setCardBoards(card.id, [...card.boardIds, board.id]);
+    setName('');
+    setAdding(false);
+    await load();
+  };
+
+  return (
+    <section aria-label="Boards" className="card-boards mt-6">
+      <BoardChips
+        boards={boards}
+        selected={card.boardIds}
+        legend="On boards"
+        onChange={(next) => void repo.setCardBoards(card.id, next)}
+      />
+      {adding ? (
+        <form
+          className="mt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void add();
+          }}
+        >
+          <div className="flex gap-2">
+            <input
+              // biome-ignore lint/a11y/noAutofocus: the field is what New board was tapped for
+              autoFocus
+              aria-label="New board name"
+              value={name}
+              maxLength={MAX_BOARD_NAME}
+              onChange={(e) => {
+                setName(e.target.value);
+                setProblem(null);
+              }}
+              placeholder="Kitchen"
+              aria-invalid={problem !== null}
+              className="min-w-0 flex-1 rounded-lg bg-white/[0.04] px-3 py-2.5 text-sm ring-1 ring-white/10"
+            />
+            <button
+              type="submit"
+              className="rounded-lg px-4 py-2.5 text-sm font-semibold"
+              style={{ background: 'var(--mode-accent)', color: 'var(--mode-ground)' }}
+            >
+              Add
+            </button>
+          </div>
+          {problem && (
+            <p role="alert" className="mt-2 text-sm text-amber-300">
+              {nameProblemText(problem, 'board', MAX_BOARD_NAME)}
+            </p>
+          )}
+        </form>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setAdding(true)}
+          className="mt-3 text-sm underline underline-offset-4 opacity-80"
+        >
+          {boards.length === 0 ? 'Put it on a board' : 'New board'}
+        </button>
+      )}
+    </section>
   );
 }
 

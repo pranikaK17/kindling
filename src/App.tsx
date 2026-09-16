@@ -7,6 +7,7 @@ import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 
 const Diagnostics = lazy(() => import('@/ui/Diagnostics'));
 const BackupScreen = lazy(() => import('@/features/backup/BackupScreen'));
+const BoardsScreen = lazy(() => import('@/features/boards/BoardsScreen'));
 
 const CARD_PATH = /^\/card\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
@@ -66,6 +67,14 @@ export function App() {
     return (
       <Suspense fallback={<main className="p-6 opacity-60">Opening…</main>}>
         <BackupScreen onBack={() => leave('/')} />
+      </Suspense>
+    );
+  }
+
+  if (path === '/boards') {
+    return (
+      <Suspense fallback={<main className="p-6 opacity-60">Opening…</main>}>
+        <BoardsScreen onBack={() => leave('/')} />
       </Suspense>
     );
   }

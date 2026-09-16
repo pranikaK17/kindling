@@ -188,6 +188,24 @@ body {
   outline-offset: 2px;
 }
 
+/* §5: a board sets a palette. Its accent marks it wherever it is named. */
+.board-chip::before,
+.board-row .board-name::before {
+  content: "";
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.45rem;
+  border-radius: 9999px;
+  background: var(--board-accent);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35);
+  vertical-align: 0.05em;
+}
+
+.mode-slider {
+  accent-color: var(--mode-accent);
+}
+
 .save-fab {
   position: fixed;
   right: max(1rem, env(safe-area-inset-right));
