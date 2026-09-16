@@ -1,83 +1,48 @@
-import type { Mode, ModeFilters } from '@/core/db/models';
-import { repo } from '@/core/db/repo';
+import type { Board, Mode, ModeFilters } from '@/core/db/models';
 import { type SyntheticEvent, useEffect, useRef, useState } from 'react';
 import { MAX_MODE_NAME, type NameProblem } from './modes';
+import {
+  BoardChips,
+  KeywordChips,
+  TriState,
+  nameProblemText,
+  useKeywordSuggestions,
+} from './sheetParts';
 
 /**
  * The view sheet: narrow the feed, then keep that view as a mode (F-20) — so
- * modes accumulate through use rather than through setup.
+ * modes accumulate through use rather than through setup. It is also the way
+ * to the mode editor and the Boards screen.
  *
  * Default export for `React.lazy`.
  */
 
-const KEYWORD_SUGGESTIONS = 24;
-
-const PROBLEM_TEXT: Record<NameProblem, string> = {
-  empty: 'Give the mode a name.',
-  'too-long': `Keep it to ${MAX_MODE_NAME} characters.`,
-  taken: 'You already have a mode with that name.',
-};
-
 type Tri = boolean | null;
-
-function TriState({
-  legend,
-  value,
-  inherited,
-  onChange,
-}: {
-  legend: string;
-  value: Tri | undefined;
-  inherited: Tri;
-  onChange: (value: Tri | undefined) => void;
-}) {
-  const current = value === undefined ? inherited : value;
-  const options: [string, Tri][] = [
-    ['Any', null],
-    ['Yes', true],
-    ['No', false],
-  ];
-  return (
-    <fieldset className="m-0 mt-5 border-0 p-0">
-      <legend className="mb-2 text-xs font-semibold tracking-wider uppercase opacity-50">
-        {legend}
-      </legend>
-      <div className="flex gap-1.5">
-        {options.map(([label, option]) => (
-          <label key={label} className="view-option">
-            <input
-              type="radio"
-              name={legend}
-              className="sr-only"
-              checked={current === option}
-              onChange={() => onChange(option === inherited ? undefined : option)}
-            />
-            {label}
-          </label>
-        ))}
-      </div>
-    </fieldset>
-  );
-}
 
 export default function ViewSheet({
   mode,
   view,
+  boards,
   onChange,
   onSaveMode,
+  onEditMode,
+  onBoards,
   onBackup,
   onDiagnostics,
   onClose,
 }: {
   mode: Mode;
   view: Partial<ModeFilters>;
+  boards: readonly Board[];
   onChange: (view: Partial<ModeFilters>) => void;
   onSaveMode: (name: string) => Promise<NameProblem | null>;
+  onEditMode: () => void;
+  onBoards: () => void;
   onBackup: () => void;
   onDiagnostics: () => void;
   onClose: () => void;
 }) {
-  const [keywords, setKeywords] = useState<string[] | null>(null);
+  const keywords = useKeywordSuggestions();
   const [name, setName] = useState('');
   const [problem, setProblem] = useState<NameProblem | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -87,27 +52,7 @@ export default function ViewSheet({
     const dialog = dialogRef.current;
     if (dialog && !dialog.open) dialog.showModal();
     headingRef.current?.focus();
-    // The library's own vocabulary, most used first. Order only — no counts
-    // are shown (F-18).
-    void repo.allCards().then((cards) => {
-      const uses = new Map<string, number>();
-      for (const card of cards) {
-        for (const k of card.keywords) uses.set(k, (uses.get(k) ?? 0) + 1);
-      }
-      setKeywords(
-        [...uses.entries()]
-          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-          .slice(0, KEYWORD_SUGGESTIONS)
-          .map(([k]) => k),
-      );
-    });
   }, []);
-
-  const selected = view.anyKeywords ?? [];
-  const toggleKeyword = (k: string): void => {
-    const next = selected.includes(k) ? selected.filter((x) => x !== k) : [...selected, k];
-    onChange({ ...view, anyKeywords: next });
-  };
 
   const setTri = (key: 'hasNote' | 'hasUrl', value: Tri | undefined): void => {
     const next = { ...view };
@@ -150,30 +95,16 @@ export default function ViewSheet({
           </button>
         </div>
 
-        <fieldset className="m-0 mt-4 border-0 p-0">
-          <legend className="mb-2 text-xs font-semibold tracking-wider uppercase opacity-50">
-            Keywords
-          </legend>
-          {keywords === null ? (
-            <output className="text-sm opacity-60">…</output>
-          ) : keywords.length === 0 ? (
-            <p className="m-0 text-sm opacity-60">Keywords you give cards will appear here.</p>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {keywords.map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  aria-pressed={selected.includes(k)}
-                  onClick={() => toggleKeyword(k)}
-                  className="mode-chip"
-                >
-                  {k}
-                </button>
-              ))}
-            </div>
-          )}
-        </fieldset>
+        <KeywordChips
+          suggestions={keywords}
+          selected={view.anyKeywords ?? []}
+          onChange={(anyKeywords) => onChange({ ...view, anyKeywords })}
+        />
+        <BoardChips
+          boards={boards}
+          selected={view.boardIds ?? []}
+          onChange={(boardIds) => onChange({ ...view, boardIds })}
+        />
 
         <TriState
           legend="Has a note"
@@ -223,12 +154,28 @@ export default function ViewSheet({
           </label>
           {problem && (
             <p id="mode-name-problem" role="alert" className="mt-2 text-sm text-amber-300">
-              {PROBLEM_TEXT[problem]}
+              {nameProblemText(problem, 'mode', MAX_MODE_NAME)}
             </p>
           )}
         </form>
 
-        <div className="mt-8 flex items-baseline gap-5">
+        <div className="mt-8 flex flex-wrap items-baseline gap-x-5 gap-y-3">
+          {/* F-19, F-20: a mode, once made, can be renamed, retuned or deleted. */}
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            onClick={onEditMode}
+            className="text-sm underline underline-offset-4 opacity-80"
+          >
+            Edit {mode.name}
+          </button>
+          <button
+            type="button"
+            onClick={onBoards}
+            className="text-sm underline underline-offset-4 opacity-80"
+          >
+            Boards
+          </button>
           {/* §9.4: there is no sync, so this is the only copy leaving the device. */}
           <button
             type="button"

@@ -1,6 +1,6 @@
-import type { Id, Mode, ModeFilters, Palette } from '@/core/db/models';
+import type { Board, Id, Mode, ModeFilters, Palette } from '@/core/db/models';
 import { repo } from '@/core/db/repo';
-import { DEFAULT_MODE_NAME } from '@/core/db/seed';
+import { DEFAULT_MODE_NAME, seedNameOf } from '@/core/db/seed';
 import { canInstall, onInstallAvailability, promptInstall } from '@/core/platform/install';
 import { getSetting, reseed, setSetting } from '@/core/storage/settings';
 import type { Route } from '@/ui/router';
@@ -15,13 +15,21 @@ import {
   useState,
 } from 'react';
 import { Feed, type FeedSummary } from './Feed';
-import { type NameProblem, checkModeName, modeFromView } from './modes';
+import {
+  type ModeEdit,
+  type NameProblem,
+  canDeleteMode,
+  checkModeName,
+  editMode,
+  modeFromView,
+} from './modes';
 import { NO_FILTERS, effectiveFilters } from './order';
 import { usePullToRefresh } from './pull';
 
 /** Lazy: none is needed to paint the feed (§9.1). */
 const CardView = lazy(() => import('./CardView'));
 const ViewSheet = lazy(() => import('./ViewSheet'));
+const ModeEditor = lazy(() => import('./ModeEditor'));
 const SearchScreen = lazy(() => import('@/features/search/SearchScreen'));
 
 /**
@@ -31,13 +39,20 @@ const SearchScreen = lazy(() => import('@/features/search/SearchScreen'));
 
 const SEEDED_ORDER = [DEFAULT_MODE_NAME, 'Build', 'Learn', 'Skim'];
 
+/** An edited seeded mode keeps its seed's place, renamed or not (ADR 0012). */
 function sortModes(modes: readonly Mode[]): Mode[] {
   const place = (m: Mode): number => {
-    const i = m.isSeeded ? SEEDED_ORDER.indexOf(m.name) : -1;
+    const seed = seedNameOf(m);
+    const i = seed === null ? -1 : SEEDED_ORDER.indexOf(seed);
     return i === -1 ? SEEDED_ORDER.length : i;
   };
   return [...modes].sort((a, b) => place(a) - place(b) || a.createdAt - b.createdAt);
 }
+
+/** F-19: Wander is the default surface, under whatever name the user gave it. */
+const isDefault = (m: Mode): boolean => seedNameOf(m) === DEFAULT_MODE_NAME;
+
+type Sheet = 'view' | 'edit' | null;
 
 /** One style write at the root re-themes everything (ui/styles.css). */
 function applyPalette(palette: Palette): void {
@@ -79,7 +94,8 @@ export function FeedScreen({
   const [view, setView] = useState<Partial<ModeFilters>>({});
   const [seed, setSeed] = useState(() => getSetting('sessionSeed'));
   const [summary, setSummary] = useState<FeedSummary | null>(null);
-  const [sheetOpen, setSheetOpen] = useState(false);
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const [boards, setBoards] = useState<Board[]>([]);
   const [returnFocusTo, setReturnFocusTo] = useState<{ id: Id } | null>(null);
   const [searchReturnFocus, setSearchReturnFocus] = useState<{ id: Id } | null>(null);
   const [installable, setInstallable] = useState(canInstall);
@@ -99,11 +115,28 @@ export function FeedScreen({
   }, []);
   useEffect(() => onInstallAvailability(setInstallable), []);
 
+  // Read when a sheet opens, not at boot: a board made in the card view since
+  // must be offered, and nothing on the feed needs them.
+  const sheetOpen = sheet !== null;
+  useEffect(() => {
+    if (!sheetOpen) return;
+    let live = true;
+    void repo.allBoards().then((all) => {
+      if (live) setBoards(all.sort((a, b) => a.createdAt - b.createdAt));
+    });
+    return () => {
+      live = false;
+    };
+  }, [sheetOpen]);
+
   // `/?mode=wander` is the manifest's Wander shortcut.
   const requested = route.search.get('mode');
   useEffect(() => {
     if (!modes || !requested) return;
-    const match = modes.find((m) => m.name.toLowerCase() === requested.toLowerCase());
+    const wanted = requested.toLowerCase();
+    const match =
+      modes.find((m) => m.name.toLowerCase() === wanted) ??
+      modes.find((m) => seedNameOf(m)?.toLowerCase() === wanted);
     if (match) {
       setActiveId(match.id);
       setSetting('activeModeId', match.id);
@@ -112,11 +145,7 @@ export function FeedScreen({
   }, [modes, requested, navigate]);
 
   const mode = useMemo(
-    () =>
-      modes?.find((m) => m.id === activeId) ??
-      modes?.find((m) => m.name === DEFAULT_MODE_NAME) ??
-      modes?.[0] ??
-      null,
+    () => modes?.find((m) => m.id === activeId) ?? modes?.find(isDefault) ?? modes?.[0] ?? null,
     [modes, activeId],
   );
   const filters = useMemo(
@@ -138,7 +167,7 @@ export function FeedScreen({
     return () => observer.disconnect();
   }, []);
 
-  const covered = cardId !== null || sheetOpen || searchOpen;
+  const covered = cardId !== null || sheet !== null || searchOpen;
 
   const refresh = useCallback(() => {
     setSeed(reseed());
@@ -204,9 +233,38 @@ export function FeedScreen({
     await repo.putMode(created);
     setModes(sortModes([...modes, created]));
     selectMode(created.id);
-    setSheetOpen(false);
+    setSheet(null);
     return null;
   };
+
+  // A retuned mode is a new object, so the feed enters a new epoch and ranks
+  // once under the new weights; an unchanged one is the same object, and does
+  // not (§7.2, ADR 0008).
+  const saveEdit = async (edit: ModeEdit): Promise<NameProblem | null> => {
+    if (!mode || !modes) return 'empty';
+    const problem = checkModeName(edit.name, modes, mode.id);
+    if (problem) return problem;
+    const edited = editMode(mode, edit, Date.now());
+    if (edited !== mode) {
+      await repo.putMode(edited);
+      setModes(sortModes(modes.map((m) => (m.id === edited.id ? edited : m))));
+      setView({});
+    }
+    setSheet(null);
+    return null;
+  };
+
+  const deleteActive = async (): Promise<void> => {
+    if (!mode || !modes) return;
+    if (!(await repo.deleteMode(mode.id))) return;
+    const remaining = modes.filter((m) => m.id !== mode.id);
+    setModes(remaining);
+    const next = remaining.find(isDefault) ?? remaining[0];
+    if (next) selectMode(next.id);
+    setSheet(null);
+  };
+
+  const fallback = modes?.find(isDefault);
 
   return (
     <>
@@ -256,7 +314,7 @@ export function FeedScreen({
             type="button"
             aria-haspopup="dialog"
             aria-pressed={hasViewFilters(view)}
-            onClick={() => setSheetOpen(true)}
+            onClick={() => setSheet('view')}
             className="header-button"
           >
             View
@@ -311,17 +369,14 @@ export function FeedScreen({
                 Clear the view
               </button>
             ) : (
-              mode?.name !== DEFAULT_MODE_NAME &&
-              modes && (
+              fallback &&
+              fallback.id !== mode?.id && (
                 <button
                   type="button"
-                  onClick={() => {
-                    const wander = modes.find((m) => m.name === DEFAULT_MODE_NAME);
-                    if (wander) selectMode(wander.id);
-                  }}
+                  onClick={() => selectMode(fallback.id)}
                   className="mt-4 rounded-lg px-4 py-2 text-sm ring-1 ring-white/15"
                 >
-                  Wander instead
+                  {fallback.name} instead
                 </button>
               )
             )}
@@ -339,16 +394,35 @@ export function FeedScreen({
         +
       </button>
 
-      {sheetOpen && mode && (
+      {sheet === 'view' && mode && (
         <Suspense fallback={null}>
           <ViewSheet
             mode={mode}
             view={view}
+            boards={boards}
             onChange={setView}
             onSaveMode={saveMode}
+            onEditMode={() => setSheet('edit')}
+            onBoards={() => navigate('/boards')}
             onBackup={() => navigate('/backup')}
             onDiagnostics={() => navigate('/diagnostics')}
-            onClose={() => setSheetOpen(false)}
+            onClose={() => setSheet(null)}
+          />
+        </Suspense>
+      )}
+
+      {/* Replaces the view sheet on a tap, never stacks on it: one modal, so
+          one Escape closes one dialog. Keyed so a mode switch starts afresh. */}
+      {sheet === 'edit' && mode && modes && (
+        <Suspense fallback={null}>
+          <ModeEditor
+            key={mode.id}
+            mode={mode}
+            boards={boards}
+            canDelete={canDeleteMode(modes)}
+            onSave={saveEdit}
+            onDelete={deleteActive}
+            onClose={() => setSheet(null)}
           />
         </Suspense>
       )}

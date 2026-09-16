@@ -1,12 +1,13 @@
 import { hashString } from '@/core/algo/hash';
 import { newId } from '@/core/db/ids';
-import { LIVE, Mode, type ModeFilters, type Palette } from '@/core/db/models';
+import { type Id, LIVE, Mode, type ModeFilters, type Palette } from '@/core/db/models';
 import { normalise } from '@/core/db/repo';
+import { seedNameOf } from '@/core/db/seed';
 import { contrastRatio } from '@/features/visual/contrast';
 
 /**
  * F-20: "save this view as a mode", so modes accumulate through use rather than
- * through setup.
+ * through setup — and, once made, renamed, retuned and deleted (ADR 0012).
  */
 
 export const MAX_MODE_NAME = 40;
@@ -29,17 +30,34 @@ export function paletteFor(name: string, base: Palette): Palette {
 
 export type NameProblem = 'empty' | 'too-long' | 'taken';
 
-export function checkModeName(
+/**
+ * Names are how the user tells modes (and boards) apart, so they are unique
+ * ignoring case. `except` is the row being renamed, which may keep its name.
+ */
+export function checkName(
   name: string,
-  existing: readonly Pick<Mode, 'name'>[],
+  existing: readonly { id?: Id; name: string }[],
+  max: number,
+  except?: Id,
 ): NameProblem | null {
   const trimmed = name.trim();
   if (trimmed.length === 0) return 'empty';
-  if (trimmed.length > MAX_MODE_NAME) return 'too-long';
+  if (trimmed.length > max) return 'too-long';
+  const other = (m: { id?: Id }): boolean => except === undefined || m.id !== except;
+  if (existing.some((m) => other(m) && normalise(m.name) === normalise(trimmed))) {
+    return 'taken';
+  }
+  return null;
+}
+
+export function checkModeName(
+  name: string,
+  existing: readonly { id?: Id; name: string }[],
+  except?: Id,
+): NameProblem | null {
   // Seeding matches modes by name, so a user mode called "wander" would be
   // mistaken for the seeded one.
-  if (existing.some((m) => normalise(m.name) === normalise(trimmed))) return 'taken';
-  return null;
+  return checkName(name, existing, MAX_MODE_NAME, except);
 }
 
 /**
@@ -65,5 +83,37 @@ export function modeFromView(base: Mode, name: string, filters: ModeFilters, now
     weights: base.weights,
     isSeeded: false,
     seedRevision: 0,
+    seedName: null,
   });
 }
+
+/** What the mode editor changes. Palette and tag weights stay the mode's own. */
+export type ModeEdit = Pick<Mode, 'name' | 'weights' | 'filters'>;
+
+const sameEdit = (mode: Mode, edit: ModeEdit): boolean =>
+  mode.name === edit.name.trim() &&
+  JSON.stringify(mode.weights) === JSON.stringify(edit.weights) &&
+  JSON.stringify(mode.filters) === JSON.stringify(edit.filters);
+
+/**
+ * The edited mode, or the mode itself when nothing changed.
+ *
+ * Any edit clears `isSeeded`: a seeded row is upgraded in place on the next
+ * seed revision (core/db/seed.ts), which would overwrite the user's tuning.
+ * `seedName` keeps the lineage, so a renamed seed is not seeded again.
+ */
+export function editMode(mode: Mode, edit: ModeEdit, now: number): Mode {
+  if (sameEdit(mode, edit)) return mode;
+  return Mode.parse({
+    ...mode,
+    name: edit.name.trim(),
+    weights: edit.weights,
+    filters: edit.filters,
+    isSeeded: false,
+    seedName: seedNameOf(mode),
+    updatedAt: Math.max(now, mode.updatedAt + 1),
+  });
+}
+
+/** The mode bar must never be empty: the last live mode cannot be deleted. */
+export const canDeleteMode = (live: readonly Pick<Mode, 'id'>[]): boolean => live.length > 1;
