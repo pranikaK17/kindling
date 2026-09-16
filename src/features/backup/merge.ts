@@ -1,5 +1,6 @@
 import { type Id, LIVE, type Mode } from '@/core/db/models';
 import { type LibraryRows, type StoredRows, normalise } from '@/core/db/repo';
+import { seedNameOf } from '@/core/db/seed';
 import { MAX_MODE_NAME } from '@/features/feed/modes';
 
 /**
@@ -42,10 +43,24 @@ function newer<T extends { id: Id; updatedAt: number }>(
  * A mode the user made is restored under its own id. If a different mode here
  * already has its name, the restored one becomes "Name 2": names are how the
  * user tells modes apart, and how seeding finds its own.
+ *
+ * A seeded mode the user edited (ADR 0012) is the user's tuning, so it replaces
+ * this device's untouched copy of the same seed, which is tombstoned; restoring
+ * a tuned Wander onto a new phone must not leave "Wander" beside "Wander 2". An
+ * edited copy here is never replaced by a backup's untouched one.
  */
 function mergeModes(incoming: readonly Mode[], stored: readonly Mode[]): Mode[] {
   const byId = new Map(stored.map((m) => [m.id, m]));
-  const seeded = new Set(stored.filter((m) => m.isSeeded).map((m) => normalise(m.name)));
+  const seedOf = (m: Mode): string | null => {
+    const seed = seedNameOf(m);
+    return seed === null ? null : normalise(seed);
+  };
+  const lineage = new Set(stored.map(seedOf).filter((s): s is string => s !== null));
+  const untouched = new Map<string, Mode>();
+  for (const m of stored) {
+    const seed = seedOf(m);
+    if (m.isSeeded && m.deletedAt === LIVE && seed !== null) untouched.set(seed, m);
+  }
   const taken = new Map<string, Id>();
   for (const m of stored) {
     if (m.deletedAt === LIVE || m.isSeeded) taken.set(normalise(m.name), m.id);
@@ -55,7 +70,18 @@ function mergeModes(incoming: readonly Mode[], stored: readonly Mode[]): Mode[] 
   for (const mode of incoming) {
     const current = byId.get(mode.id);
     if (!newer(mode, byId)) continue;
-    if (!current && mode.isSeeded && seeded.has(normalise(mode.name))) continue;
+    const seed = seedOf(mode);
+    if (!current && mode.isSeeded && seed !== null && lineage.has(seed)) continue;
+
+    const replaced = !current && !mode.isSeeded && seed !== null ? untouched.get(seed) : undefined;
+    if (replaced && seed !== null) {
+      untouched.delete(seed);
+      if (taken.get(normalise(replaced.name)) === replaced.id)
+        taken.delete(normalise(replaced.name));
+      // Stamped from the rows, not the clock, so the policy stays pure.
+      const at = Math.max(mode.updatedAt, replaced.updatedAt + 1);
+      out.push({ ...replaced, deletedAt: at, updatedAt: at });
+    }
 
     if (current && taken.get(normalise(current.name)) === mode.id) {
       taken.delete(normalise(current.name));

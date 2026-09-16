@@ -92,21 +92,30 @@ export const SEEDS: readonly SeedSpec[] = [
 export const DEFAULT_MODE_NAME = 'Wander';
 
 /**
+ * The seed a mode began as, or null for one the user made. Rows are raw, so
+ * `seedName` is absent on rows from before modes could be edited; a seeded row
+ * of that age was never edited, so its name is still its seed's.
+ */
+export function seedNameOf(mode: Pick<Mode, 'name' | 'isSeeded' | 'seedName'>): string | null {
+  return mode.seedName ?? (mode.isSeeded ? mode.name : null);
+}
+
+/**
  * Idempotent. Runs on every boot and only writes what is missing or out of
  * date, so it is safe after a partial failure and does not resurrect a mode the
- * user renamed or deleted (deleted modes keep their tombstone and are matched
- * here).
+ * user renamed or deleted: a seed is present if any row, tombstones included,
+ * began as it, or already carries its name.
  *
- * A seeded row from an older revision is upgraded in place. That is safe only
- * because no UI edits a mode today: the day one does, an edit must clear
- * `isSeeded`, so a revision can never overwrite the user's own tuning.
+ * A seeded row from an older revision is upgraded in place. An edit clears
+ * `isSeeded` (features/feed/modes.ts), so a revision never overwrites the
+ * user's own tuning (ADR 0012).
  */
 export async function seedModes(): Promise<Mode[]> {
   const existing = await db.modes.toArray();
-  const byName = new Map(existing.map((m) => [m.name, m]));
+  const present = new Set(existing.flatMap((m) => [m.name, seedNameOf(m) ?? m.name]));
   const now = Date.now();
 
-  const missing = SEEDS.filter((s) => !byName.has(s.name)).map<Mode>((spec) => ({
+  const missing = SEEDS.filter((s) => !present.has(s.name)).map<Mode>((spec) => ({
     ...spec,
     id: newId(),
     createdAt: now,
@@ -114,13 +123,16 @@ export async function seedModes(): Promise<Mode[]> {
     deletedAt: LIVE,
     isSeeded: true,
     seedRevision: SEED_REVISION,
+    seedName: spec.name,
   }));
 
   const upgraded = existing.flatMap<Mode>((mode) => {
     // Absent on rows written before the field existed: those are revision 1.
     if (!mode.isSeeded || (mode.seedRevision ?? 1) >= SEED_REVISION) return [];
     const spec = SEEDS.find((s) => s.name === mode.name);
-    return spec ? [{ ...mode, ...spec, seedRevision: SEED_REVISION, updatedAt: now }] : [];
+    return spec
+      ? [{ ...mode, ...spec, seedRevision: SEED_REVISION, seedName: spec.name, updatedAt: now }]
+      : [];
   });
 
   const writes = [...missing, ...upgraded];

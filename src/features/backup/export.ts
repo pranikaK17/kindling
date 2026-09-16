@@ -1,5 +1,5 @@
 import { type ArchiveEntry, METHOD_STORE, crc32, planArchive } from '@/core/algo/zip';
-import { ExportBundle } from '@/core/db/models';
+import { BUNDLE_VERSION, ExportBundle } from '@/core/db/models';
 import { type Repository, repo } from '@/core/db/repo';
 import { getBlob } from '@/core/storage/blobs';
 import { BUNDLE_FILE, SNIFF_BYTES, imageMime, imagePath, isCardScoped, namedKeys } from './bundle';
@@ -81,7 +81,7 @@ export async function exportLibrary(
   // accepts.
   const bundle = ExportBundle.parse({
     format: 'kindling.export',
-    version: 1,
+    version: BUNDLE_VERSION,
     exportedAt,
     cards,
     boards,

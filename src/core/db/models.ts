@@ -283,6 +283,13 @@ export const Mode = z.object({
    * from. Absent on rows from before revisions existed, which are revision 1.
    */
   seedRevision: z.number().int().nonnegative().default(1),
+  /**
+   * The seeded mode this one began as, kept after an edit clears `isSeeded`
+   * (ADR 0012). Seeding matches on it, so a renamed Wander is not seeded again
+   * beside itself. Null for a mode the user made; absent on rows from before
+   * modes could be edited, where a seeded row's name is its seed.
+   */
+  seedName: z.string().nullable().default(null),
 });
 export type Mode = z.infer<typeof Mode>;
 
@@ -406,10 +413,14 @@ export const BackupImageMime = z.enum([
 ]);
 export type BackupImageMime = z.infer<typeof BackupImageMime>;
 
+/** The bundle version this app writes. Restore accepts it and every earlier one. */
+export const BUNDLE_VERSION = 2;
+
 /** Export *is* the backup story, so it must be versioned and parseable. */
 export const ExportBundle = z.object({
   format: z.literal('kindling.export'),
-  version: z.literal(1),
+  /** 2 added `Mode.seedName`. Every earlier version must still restore. */
+  version: z.union([z.literal(1), z.literal(2)]),
   exportedAt: Timestamp,
   cards: z.array(Card),
   boards: z.array(Board),

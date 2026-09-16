@@ -10,7 +10,7 @@ import {
   readEndOfCentralDirectory,
 } from '@/core/algo/zip';
 import { type JobQueue, jobs } from '@/core/db/jobs';
-import { ExportBundle, type Id } from '@/core/db/models';
+import { BUNDLE_VERSION, ExportBundle, type Id } from '@/core/db/models';
 import { type ImportResult, type Repository, repo } from '@/core/db/repo';
 import { deleteBlob, hasBlob, putBlob } from '@/core/storage/blobs';
 import { z } from 'zod';
@@ -129,7 +129,7 @@ function parseBundle(text: string): ExportBundle {
   }
   const header = Header.safeParse(json);
   if (!header.success) throw new RestoreError('This is not a Kindling backup.');
-  if (header.data.version > 1) {
+  if (header.data.version > BUNDLE_VERSION) {
     throw new RestoreError(
       'This backup was made by a newer version of Kindling. Update the app, then restore it.',
     );

@@ -10,7 +10,15 @@ import {
 import { db } from '@/core/db/db';
 import { newId } from '@/core/db/ids';
 import { DexieJobQueue } from '@/core/db/jobs';
-import { type Board, Card, type ExportBundle, LIVE, Mode, TEMPLATE_RATIO } from '@/core/db/models';
+import {
+  BUNDLE_VERSION,
+  type Board,
+  Card,
+  type ExportBundle,
+  LIVE,
+  Mode,
+  TEMPLATE_RATIO,
+} from '@/core/db/models';
 import { DexieRepository, type StoredRows } from '@/core/db/repo';
 import { seedModes } from '@/core/db/seed';
 import { deleteBlob, getBlob, hasBlob, putBlob } from '@/core/storage/blobs';
@@ -293,7 +301,7 @@ describe('export and restore (§9.4)', () => {
     const bundle = bundleOf(files);
     expect(bundle).toMatchObject({
       format: 'kindling.export',
-      version: 1,
+      version: BUNDLE_VERSION,
       exportedAt: EXPORTED_AT,
     });
     expect(bundle.images[`${shared.id}/orig`]).toEqual({
@@ -488,7 +496,7 @@ describe('a restore refuses, and writes nothing, when the file is', () => {
   it('from a newer version of the app', async () => {
     const { file } = await backedUp();
     const newer = await tamper(file, (b) => {
-      (b as { version: number }).version = 2;
+      (b as { version: number }).version = BUNDLE_VERSION + 1;
     });
     await expectRefused(newer, /newer version/);
   });
@@ -721,6 +729,19 @@ describe('the merge policy', () => {
       [here],
     );
     expect(updated).toMatchObject({ name: 'Weekend', tagWeights: { garden: 1 } });
+  });
+});
+
+describe('a backup from an earlier version of the app', () => {
+  it('restores a version 1 bundle, whose modes have no seedName', async () => {
+    const { file, weekend } = await backedUp();
+    const v1 = await tamper(file, (b) => {
+      (b as { version: number }).version = 1;
+      for (const m of b.modes) Reflect.deleteProperty(m, 'seedName');
+    });
+    expect(await restoreLibrary(v1, deps())).toEqual({ ok: true });
+    expect(await modeNames()).toEqual(['Build', 'Learn', 'Skim', 'Wander', 'Weekend']);
+    expect(must(await db.modes.get(weekend.id)).seedName).toBeNull();
   });
 });
 
