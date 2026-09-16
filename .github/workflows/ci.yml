@@ -87,6 +87,14 @@ jobs:
       - name: Backup and restore in Chromium
         run: npm run check:backup -- --no-build
 
+      # Mode editing (F-19, F-20) and boards (§5), through the app's own
+      # surfaces: renaming, retuning and deleting a mode, seeding after an edit,
+      # putting a card on a board, filtering the feed by it, and deleting a
+      # board without deleting its cards. The seed-lineage rules (ADR 0012) only
+      # show themselves across a reload, which Node cannot do.
+      - name: Modes and boards in Chromium
+        run: npm run check:modes -- --no-build
+
       - name: Share target survived into the manifest
         run: |
           node --input-type=module -e "
