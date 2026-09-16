@@ -8,15 +8,7 @@ import {
 import Dexie, { type ObservabilitySet, liveQuery } from 'dexie';
 import { type KindlingDB, db } from './db';
 import { newId } from './ids';
-import {
-  type Board,
-  Card,
-  type Id,
-  LIVE,
-  type Mode,
-  type OutboxEntry,
-  type Visual,
-} from './models';
+import { Board, Card, type Id, LIVE, Mode, type OutboxEntry, type Visual } from './models';
 
 /**
  * The storage seam.
@@ -109,11 +101,24 @@ export interface Repository {
    */
   observeLibraryChanges(listener: () => void): () => void;
 
+  /**
+   * Replace the boards a card is on. A field update inside a transaction, for
+   * the reason `setKeywords` is one. Ids of boards not live here are dropped.
+   */
+  setCardBoards(id: Id, boardIds: readonly Id[]): Promise<Card | undefined>;
+
   // Boards & modes
   allBoards(): Promise<Board[]>;
   putBoard(board: Board): Promise<Id>;
+  /**
+   * Tombstone a board, and in the same transaction take it off every card and
+   * out of every mode's filters (ADR 0012). Its cards stay in the library.
+   */
+  deleteBoard(id: Id): Promise<void>;
   allModes(): Promise<Mode[]>;
   putMode(mode: Mode): Promise<Id>;
+  /** Tombstone a mode. Refused, returning false, for the last live one. */
+  deleteMode(id: Id): Promise<boolean>;
 
   // §9.4 restore
   /**
@@ -325,13 +330,70 @@ export class DexieRepository implements Repository {
 
   // ── Boards & modes ──
 
+  async setCardBoards(id: Id, boardIds: readonly Id[]): Promise<Card | undefined> {
+    const { cards, boards, outbox } = this.database;
+    return this.database.transaction('rw', cards, boards, outbox, async () => {
+      const card = await cards.get(id);
+      if (!card || card.deletedAt !== LIVE) return undefined;
+      const wanted = [...new Set(boardIds)];
+      const rows = await boards.bulkGet(wanted);
+      const next = Card.parse({
+        ...card,
+        boardIds: wanted.filter((_, i) => rows[i]?.deletedAt === LIVE).slice(0, 50),
+        updatedAt: Math.max(Date.now(), card.updatedAt + 1),
+      });
+      await cards.put(next);
+      await this.enqueueOutbox('cards', id, 'put');
+      return next;
+    });
+  }
+
   async allBoards(): Promise<Board[]> {
     return live(await this.database.boards.toArray());
   }
 
   async putBoard(board: Board): Promise<Id> {
-    await this.database.boards.put(board);
-    return board.id;
+    const parsed = Board.parse(board);
+    return this.database.transaction('rw', this.database.boards, this.database.outbox, async () => {
+      await this.database.boards.put(parsed);
+      await this.enqueueOutbox('boards', parsed.id, 'put');
+      return parsed.id;
+    });
+  }
+
+  async deleteBoard(id: Id): Promise<void> {
+    const { cards, boards, modes, outbox } = this.database;
+    await this.database.transaction('rw', cards, boards, modes, outbox, async () => {
+      const board = await boards.get(id);
+      if (!board || board.deletedAt !== LIVE) return;
+      const now = Date.now();
+      // Each stripped row is a real edit, stamped later than the copy it
+      // replaces, so the last-writer-wins merge (ADR 0011) carries it.
+      const later = (row: { updatedAt: number }): number => Math.max(now, row.updatedAt + 1);
+      await boards.put({ ...board, deletedAt: now, updatedAt: later(board) });
+      await this.enqueueOutbox('boards', id, 'delete');
+
+      const onBoard = await cards.where('boardIds').equals(id).toArray();
+      await cards.bulkPut(
+        onBoard.map((c) => ({
+          ...c,
+          boardIds: c.boardIds.filter((b) => b !== id),
+          updatedAt: later(c),
+        })),
+      );
+      const filtering = (await modes.toArray()).filter((m) => m.filters.boardIds.includes(id));
+      await modes.bulkPut(
+        filtering.map((m) => ({
+          ...m,
+          filters: { ...m.filters, boardIds: m.filters.boardIds.filter((b) => b !== id) },
+          updatedAt: later(m),
+        })),
+      );
+      await outbox.bulkPut([
+        ...onBoard.map((c) => this.outboxEntry('cards', c.id, 'put', now)),
+        ...filtering.map((m) => this.outboxEntry('modes', m.id, 'put', now)),
+      ]);
+    });
   }
 
   async allModes(): Promise<Mode[]> {
@@ -339,8 +401,27 @@ export class DexieRepository implements Repository {
   }
 
   async putMode(mode: Mode): Promise<Id> {
-    await this.database.modes.put(mode);
-    return mode.id;
+    const parsed = Mode.parse(mode);
+    return this.database.transaction('rw', this.database.modes, this.database.outbox, async () => {
+      await this.database.modes.put(parsed);
+      await this.enqueueOutbox('modes', parsed.id, 'put');
+      return parsed.id;
+    });
+  }
+
+  async deleteMode(id: Id): Promise<boolean> {
+    const { modes, outbox } = this.database;
+    return this.database.transaction('rw', modes, outbox, async () => {
+      const all = live(await modes.toArray());
+      const mode = all.find((m) => m.id === id);
+      // Checked inside the transaction: two tabs each deleting a different
+      // one of the last two modes must not empty the mode bar.
+      if (!mode || all.length <= 1) return false;
+      const now = Date.now();
+      await modes.put({ ...mode, deletedAt: now, updatedAt: Math.max(now, mode.updatedAt + 1) });
+      await this.enqueueOutbox('modes', id, 'delete');
+      return true;
+    });
   }
 
   // ── Restore ──
@@ -424,7 +505,16 @@ export class DexieRepository implements Repository {
     rowId: Id,
     op: OutboxEntry['op'],
   ): Promise<void> {
-    await this.database.outbox.put({ id: newId(), table, rowId, op, at: Date.now() });
+    await this.database.outbox.put(this.outboxEntry(table, rowId, op, Date.now()));
+  }
+
+  private outboxEntry(
+    table: OutboxEntry['table'],
+    rowId: Id,
+    op: OutboxEntry['op'],
+    at: number,
+  ): OutboxEntry {
+    return { id: newId(), table, rowId, op, at };
   }
 }
 
