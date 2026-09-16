@@ -12,8 +12,8 @@ When a comment cites a tag, that tag is the source of truth for intent.
 
 Phases 0–4 are complete: foundations, storage, the PWA platform layer, capture,
 the image pipeline, the feed, and search. Phase 5 (PWA) is under way: export
-and import (§9.4) have landed; mode editing, boards and a run on a real phone
-have not.
+and import (§9.4), mode editing (F-19, F-20) and boards (§5) have landed; a run
+on a real phone has not.
 
 ## Commands
 
@@ -30,6 +30,7 @@ npm run check:worker     # the image and search workers in real Chromium (add --
 npm run check:feed       # the feed in real Chromium against the production build (builds first; -- --no-build to reuse dist/)
 npm run check:search     # search in real Chromium, same library and phone as check:feed (same flags)
 npm run check:backup     # back up, clear the origin, restore, compare, in real Chromium (same flags)
+npm run check:modes      # mode editing and boards in real Chromium (same library and flags)
 ```
 
 Single test file or single test:
@@ -302,6 +303,36 @@ ADR 0011 has the format, the merge and what a restore refuses. What holds
 `npm run check:backup` drives the Backup screen in Chromium over the feed
 check's library, and compares every row and every picture's SHA-256 per tier.
 Extend it when the bundle gains a table.
+
+### Modes and boards (§5, F-19, F-20)
+
+ADR 0012 has the decisions. What holds `features/feed/modes.ts`,
+`features/feed/ModeEditor.tsx`, `features/boards/` and `core/db/seed.ts`
+together:
+
+- **A mode is found by its seed lineage, never by its name.**
+  `seedNameOf(mode)` — `seedName`, else the name while the row is still seeded
+  — is what seeding, the default-mode lookup, the `?mode=wander` shortcut and
+  the backup merge all match on. Matching on the name alone makes the next boot
+  seed a second Wander beside a renamed one.
+- **Any edit clears `isSeeded` and stamps `seedName`.** `seedModes()` upgrades
+  a seeded row in place when `SEED_REVISION` moves, which would overwrite the
+  user's tuning. The row keeps its id, palette and tag weights.
+- **An unchanged save is not an edit.** `editMode` returns *the same object*, so
+  the feed's epoch (ADR 0008) does not change and nothing re-ranks. A real
+  retune is one new object and so exactly one new epoch.
+- **`deleteBoard` strips in one transaction.** The board is tombstoned and its
+  id taken off every card and out of every mode's filters, each row stamped
+  later than the copy it replaces so ADR 0011's last-writer-wins merge carries
+  the removal. The cards stay: a board is an album, not a container.
+- **A mode with no filters left widens to the whole library**, never an empty
+  feed.
+- **The last live mode cannot be deleted**, checked *inside* the transaction,
+  like `setVisual`'s lock.
+- **Names are unique ignoring case and capped** (`checkName`, with `except` for
+  the row being renamed); renaming a board keeps its palette.
+- **Bump `BUNDLE_VERSION` when a table gains a field** — `Mode.seedName` took
+  it to 2 — and keep restore accepting every earlier version.
 
 ### The image pipeline (§7.7)
 

@@ -5,9 +5,10 @@ offline-capable. See [`kindling-prd (1).md`](./kindling-prd%20%281%29.md) for th
 product spec; this README covers how the code is put together.
 
 **Status: Phase 4 complete; Phase 5 under way** — foundations, storage, the PWA
-platform layer, capture, the image pipeline, the feed, search, and backup. You
-can save things, give them pictures, browse them, find them again by the words
-you gave them, and take the whole library to another device.
+platform layer, capture, the image pipeline, the feed, search, backup, and
+modes and boards. You can save things, give them pictures, browse them, find
+them again by the words you gave them, gather them onto boards, tune the mood
+you browse them in, and take the whole library to another device.
 
 ## Run it
 
@@ -139,6 +140,8 @@ migration rather than a rewrite — see
 - [0008 — Ranking: §7.1 corrected by simulation, ranked once per epoch](./docs/adr/0008-ranking-deviations-and-epochs.md) *(deviates from PRD §7.1, §6.6, §7.2)*
 - [0009 — The feed is home, ungated, laid out from stored geometry](./docs/adr/0009-feed-as-home-and-layout-rules.md) *(deviates from F-14, §7.3; answers §12.1, §12.4)*
 - [0010 — The search index is rebuilt in a worker on first use, and synced by diff](./docs/adr/0010-search-index-rebuilt-in-a-worker.md) *(deviates from PRD §7.5)*
+- [0011 — A backup is one ZIP, restored by merging rows by id](./docs/adr/0011-backup-is-one-zip-merged-by-id.md) *(deviates from PRD §9.4)*
+- [0012 — A mode keeps its seed lineage, and a board is an album](./docs/adr/0012-mode-editing-and-boards.md) *(answers §5, F-19, F-20)*
 
 ## Capture
 
@@ -258,9 +261,29 @@ anything, and refuses it whole if any part is wrong. See
 screen in Chromium, clears the origin, restores the download, and compares every
 row, the bytes of every picture in each storage tier, and nine cards as drawn.
 
+## Modes and boards
+
+A mode is a mood to browse in (F-19), and any view can be saved as one (F-20).
+Modes can now be renamed, retuned — five sliders, no numbers on screen (F-18) —
+and deleted, except the last one. An edit never costs the user their tuning: the
+row keeps its identity through `seedName`, so a renamed Wander is still the
+default surface and is never seeded a second time.
+
+A board is an album (§5). Cards go on one from the card view, a board narrows
+the feed from the view sheet, and the Boards screen at `/boards` creates,
+renames and deletes them. Deleting a board keeps its cards: in one transaction
+the board is tombstoned and its id taken off every card and out of every mode's
+filters. See [ADR 0012](./docs/adr/0012-mode-editing-and-boards.md).
+
+`npm run check:modes` drives all of it in Chromium over the feed check's 2,000
+cards: a rename and retune reaching IndexedDB, exactly one new epoch, a reload
+that seeds no second Wander, a board made from a card and used as a filter, and
+a delete that leaves its cards in the feed.
+
 ## Next
 
-Phase 5 — PWA, continued. Export and import have landed, and the manifest icons
-are checked: the maskable mark sits inside the safe zone. What remains is mode
-editing, the boards UI, and a first run on a real phone, which neither the feed,
-search nor backup has had.
+A first run on a real phone, which neither the feed, search, backup, modes nor
+boards has had — the checklist is in
+[docs/HANDOFF.md](./docs/HANDOFF.md). Then the PRD's Phase 6, deferred by
+[ADR 0002](./docs/adr/0002-sync-ready-schema-without-sync.md): on-device
+embeddings, OCR, and a sync scheme.

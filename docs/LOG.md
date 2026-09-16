@@ -10,6 +10,100 @@ what was deliberately deferred, and any deviation from
 
 ---
 
+## 2026-09-16 — Phase 5, part 2: mode editing (F-19, F-20) and boards (§5)
+
+**Status** complete; `check:modes` 23/23, and `check:feed` 30/30,
+`check:search` 35/35 and `check:backup` 20/20 re-run on this build; 373 tests
+(+1 skipped), both typecheck projects, biome and `check:docs` clean · **ADR**
+[0012](./adr/0012-mode-editing-and-boards.md) (seed lineage, album semantics
+for boards, what a restore does to an edited seed)
+
+### Agreed before building
+
+The decisions in ADR 0012 were taken while building and confirmed afterwards,
+one by one: album semantics for deleting a board, an edited seeded mode in a
+backup tombstoning this device's untouched copy of that seed, and the stale
+board id after a restore recorded as a known gap rather than fixed now.
+
+### Problems found in the PRD
+
+1. **F-19 gives four modes and no way to change one.** Renaming, retuning and
+   deleting are unspecified, and Phase 3 shipped modes that could only be
+   created. The editor is the answer; what it does to a *seeded* mode is ADR
+   0012's first decision.
+2. **Seeding matched modes by name.** Nothing in the PRD says what a rename
+   means, and the answer could not be "nothing": the next boot seeded a second
+   Wander beside the renamed one. `Mode.seedName` carries the lineage.
+3. **§5 names boards and says nothing about deleting one.** Album semantics
+   (the cards stay) follows Google Photos and Apple Photos, and makes a delete
+   unable to lose content.
+4. **A mode filtered by a board the user then deletes** is unspecified. It
+   widens to the whole library: an empty feed is indistinguishable from a
+   broken one.
+5. **§9.4 says nothing about a backup meeting a device whose seeds differ.**
+   Ids differ per device, so merge-by-id alone leaves "Drift" beside "Wander".
+
+### Built
+
+| Area | Files |
+|---|---|
+| Lineage | `core/db/models.ts` (`Mode.seedName`, `BUNDLE_VERSION = 2`), `core/db/seed.ts` (`seedNameOf`, seeding and upgrades by lineage) |
+| Repository | `core/db/repo.ts` — `setCardBoards`, `deleteBoard`, `deleteMode`; `putMode`/`putBoard` now parse and queue the outbox |
+| Rules | `features/feed/modes.ts` — `checkName` with `except`, `editMode`, `canDeleteMode`; `features/boards/boards.ts` — naming, `newBoard`, `renameBoard` |
+| Merge | `features/backup/merge.ts` — an edited seeded mode replaces this device's untouched copy of the same seed |
+| Screens | `features/feed/ModeEditor.tsx` (rename, five sliders, filters, delete), `features/boards/BoardsScreen.tsx` at `/boards`, `features/feed/sheetParts.tsx` (shared chips and tri-states), and boards in `ViewSheet.tsx` and `CardView.tsx` |
+| Browser check | `scripts/check-modes.mjs`, `npm run check:modes`, and a CI step after backup |
+
+### Verified
+
+- **373 tests across 20 suites** (+1 skipped): 19 new in `tests/modes.test.ts`
+  covering editing, seeding after an edit, deleting modes and boards, and the
+  restore of an edited seeded mode. `tests/backup.test.ts` asserts against
+  `BUNDLE_VERSION` and holds a version 1 bundle still restoring.
+- **`check:modes` 23/23** in Chrome 152 on the emulated phone, over the feed
+  check's 2,000-card library: the editor replacing the view sheet as the one
+  open modal, a rename and retune reaching IndexedDB with `isSeeded` cleared
+  and `seedName` kept, exactly one new epoch, a reload seeding no second
+  Wander, a board made from the card view narrowing the feed to its two cards,
+  a mode saved from that view filtering by the board, a rename keeping the
+  palette, and a delete leaving both cards in the library and both the mode's
+  filters and the feed working.
+- **The three existing browser checks re-run on this build**: `check:feed`
+  30/30, `check:search` 35/35, `check:backup` 20/20 — the last one matters
+  because the bundle is now version 2 and every mode carries `seedName`.
+- **Initial JS** 140,159 bytes gzipped (+1,110) against the 180KB budget. The
+  editor, the Boards screen and the shared sheet parts are lazy chunks, and
+  `check:modes` asserts none of them loads with the feed.
+
+### Bugs found
+
+1. **`check:modes` tapped empty space below Save, on its first ever run.** The
+   editor reads keyword suggestions from the library after it opens, so the
+   chips landed *after* the rect was measured and pushed the button 160px down
+   the sheet; the tap hit nothing, and four checks failed with the mode
+   unedited. `tapOn` now measures until two measurements agree and the point is
+   on screen, and scrolls with `block: 'center'` rather than `'nearest'`, which
+   left the button flush with the viewport edge. This is the class of bug the
+   browser checks exist for: 373 unit tests all passed with it present.
+2. **`putMode` and `putBoard` wrote unparsed rows and queued no outbox entry**,
+   unlike every other write. Both now parse and enqueue inside a transaction.
+
+### Not verified, or deferred
+
+- **Nothing has run on a real phone**, including the two new items in the
+  checklist (a renamed Wander surviving a reinstall; a board made, filtered by
+  and deleted).
+- Tag weights are not editable.
+- A restore can still bring back a card naming a board deleted here; ranking's
+  `board:` tag and the `boardCount` prior count the stale id. Recorded, not
+  fixed (ADR 0012).
+- A restored board whose name collides with a different board is not renamed.
+- No undo for deleting a mode or a board.
+- Carried over: OCR, on-device embeddings and the sync scheme (Phase 6, ADR
+  0002); Openverse credentials, Upstash in production, F-4 title enrichment.
+
+---
+
 ## 2026-09-13 — Phase 5, part 1: backup (export and import, §9.4)
 
 **Status** export and import complete; `check:backup` 20/20 on two consecutive

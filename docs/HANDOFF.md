@@ -8,69 +8,81 @@ Keep this file current at the end of each phase: update **State**, swap the
 
 ---
 
-## State as of 2026-09-13 — Phase 5 in progress: backup done
+## State as of 2026-09-16 — Phase 5 complete but for the phone
 
 | | |
 |---|---|
 | Phases done | 0, 1, 2, 3 (the feed), 4 (search) |
-| In progress | **Phase 5 — PWA**: export and import (§9.4) done and verified, manifest icons checked. Mode editing, the boards UI and a run on a real phone remain |
+| In progress | **Phase 5 — PWA**: export and import (§9.4), mode editing (F-19, F-20) and boards (§5) are done and verified; the manifest icons are checked. **Only the run on a real phone remains** |
 | Repository | `github.com/pranikaK17/kindling` (private), CI on every push to `main` |
-| Tests | 353 passing across 19 suites (+1 skipped: the `TUNE=1` table) |
+| Tests | 373 passing across 20 suites (+1 skipped: the `TUNE=1` table) |
 | Typecheck / lint / docs | clean |
-| Feed in Chromium | `check:feed` 30/30 locally, on the build with the Backup link |
-| Worker in Chromium | `check:worker` 21/21 locally |
-| Search in Chromium | `check:search` 35/35 locally, on the same build |
-| **Backup in Chromium** | **`check:backup` 20/20**, locally on two consecutive runs. Its CI step is in `ci.yml`, but these commits have not been pushed, so **CI has not run it** |
-| Initial JS | 139,049 bytes gzipped / 180KB budget; the backup screen, ZIP code and merge are a 6.5KB lazy chunk |
+| Feed in Chromium | `check:feed` 30/30 |
+| Worker in Chromium | `check:worker` 21/21 (last run in Phase 4) |
+| Search in Chromium | `check:search` 35/35 |
+| Backup in Chromium | `check:backup` 20/20 |
+| **Modes and boards in Chromium** | **`check:modes` 23/23** — new in this phase, with a CI step after backup |
+| Initial JS | 140,159 bytes gzipped / 180KB budget; the mode editor, the Boards screen, the shared sheet parts and the backup screen are all lazy chunks |
 
-Read [`CLAUDE.md`](../CLAUDE.md), then the Phase 5 entry at the top of
+Read [`CLAUDE.md`](../CLAUDE.md), then the two Phase 5 entries at the top of
 [`LOG.md`](./LOG.md), then
-[ADR 0011](./adr/0011-backup-is-one-zip-merged-by-id.md).
+[ADR 0011](./adr/0011-backup-is-one-zip-merged-by-id.md) and
+[ADR 0012](./adr/0012-mode-editing-and-boards.md).
 
-### What Phase 5 has shipped so far
+### What Phase 5 shipped
 
 | Step | Result |
 |---|---|
 | 1. Export and import | One ZIP, `kindling.json` beside `images/`; restore merges by id and refuses a bad archive whole. `core/algo/zip.ts`, `features/backup/`, `Repository.importRows` |
-| 2. Screen | `/backup`, linked from the view sheet beside Diagnostics |
-| 3. Verification | 67 new unit tests; 13/13 deliberate bugs caught (after one test gap found and closed); `check:backup` 20/20, plus a browser mutation it caught |
-| 4. Icons | Verified, not redrawn: the maskable mark sits inside the safe zone (192.5px against 204.8px at 512) |
+| 2. Backup screen | `/backup`, linked from the view sheet beside Diagnostics |
+| 3. Icons | Verified, not redrawn: the maskable mark sits inside the safe zone (192.5px against 204.8px at 512) |
+| 4. Mode editing | Rename, retune and delete. `features/feed/ModeEditor.tsx`, `features/feed/modes.ts`, `Mode.seedName` and `seedNameOf` in `core/db/seed.ts` |
+| 5. Boards | `/boards` (create, rename, delete), boards on a card in the card view, a board as a feed filter in the view sheet. `features/boards/`, `Repository.setCardBoards`/`deleteBoard` |
+| 6. Verification | 86 new unit tests across the phase; 13/13 deliberate bugs caught in the backup code; `check:backup` 20/20 and `check:modes` 23/23 in Chromium |
 
-### Decisions taken without asking, to confirm
+### Decisions taken without asking, since confirmed
 
-- **A backup is one ZIP**, not a loose JSON file and folder — the one deviation
-  from §9.4's wording, since a phone cannot save a folder (ADR 0011).
-- **Backups carry derived variants as well as originals.** Archives are larger
-  (139.6MB for the seeded 2,000 cards), and a restored card draws offline from
-  the same bytes, including remote images whose URLs may since have died.
-- **Restore merges; it never replaces.** The later `updatedAt` wins, a tie
-  keeps this device's copy, nothing is deleted. A restored mode whose name is
-  taken here becomes "Name 2"; this device's seeded modes are kept over a
-  backup's.
-- **Restore never queues enrichment**, so a card saved before its enrichment
-  ran stays as it was saved.
-- **Settings are not backed up**: theme, active mode and session seed.
-- **No ZIP64**: a backup must be under 4GB. A library of ~1MB screenshots hits
-  that near 3,500 cards; the refusal says why.
-- **`Card.url` and `remoteUrl` must now be http(s)** at the schema, for every
-  write path, not only restore.
-- **Saving is a second tap** after the archive is ready, and the screen shows
-  no counts or sizes (F-18).
-- Carried from Phase 4: the local branch `backup/pre-trailer-rewrite` still
-  holds the history from before the trailer rewrite; delete it once satisfied.
+Backup (ADR 0011): a backup is one ZIP, not a loose JSON file and folder — the
+one deviation from §9.4's wording, since a phone cannot save a folder; backups
+carry derived variants as well as originals (139.6MB for the seeded 2,000
+cards), so a restored card draws offline from the same bytes; restore merges and
+never replaces; restore never queues enrichment; settings are not backed up; no
+ZIP64, so a backup must be under 4GB; `Card.url` and `remoteUrl` must be
+http(s) on every write path; saving is a second tap, and the screen shows no
+counts (F-18).
+
+Modes and boards (ADR 0012): a mode is found by its seed lineage, never by its
+name, and any edit clears `isSeeded` while keeping `seedName`; an unchanged save
+is not an edit, so it neither un-seeds a mode nor re-ranks the feed; a retune is
+exactly one new epoch; the default surface is Wander's lineage, whatever it is
+now called; the last live mode cannot be deleted; deleting a board keeps its
+cards and strips its id from every card and mode in one transaction; a mode left
+with no filters widens to the whole library; names are unique ignoring case and
+capped; on restore, an edited seeded mode replaces this device's untouched copy
+of the same seed; `BUNDLE_VERSION` is 2, because `Mode` gained a field.
 
 ### Not yet done or not yet verified
 
-- **CI has not run `check:backup`** — nothing from this phase is pushed.
-- **Nothing has run on a real phone** (checklist below).
-- **Mode editing and the boards UI**: not started. The schema has both
-  (`Mode`, `Board`, `Card.boardIds`), backups already carry both, and the
-  seeding comment in `core/db/seed.ts` says an edit must clear `isSeeded`.
+- **Nothing has run on a real phone** (checklist below). This is all that
+  stands between Phase 5 and done.
 - Export and restore on real pictures, and memory use beyond a 140MB archive.
+- The Share button: headless Chrome does not exercise `navigator.share`.
+- Tag weights are not editable in the mode editor — only the five composite
+  weights and the filters.
+- A restore can still bring back a card naming a board deleted here; the card
+  view hides it, but ranking's `board:` tag and the `boardCount` prior count the
+  stale id. Recorded in ADR 0012, not fixed: the real fix is v2 sync.
+- A restored board whose name collides with a different board is not renamed, as
+  a mode would be.
+- No undo for deleting a mode or a board; both ask first.
+- A board's palette colours a dot and nothing else — PRD open question 2.
 - The manifest has no `id` (it defaults to `start_url`) and no `screenshots`,
   which Chrome on Android shows in its richer install sheet.
-- Carried over: OCR (its text will be a fourth `SearchDoc` field), Openverse
-  credentials, Upstash in production, F-4 title enrichment.
+- Carried over: OCR (its text will be a fourth `SearchDoc` field), on-device
+  embeddings and the sync scheme (Phase 6, ADR 0002); Openverse credentials,
+  Upstash in production, F-4 title enrichment.
+- Carried from Phase 4: the local branch `backup/pre-trailer-rewrite` still
+  holds the history from before the trailer rewrite; delete it once satisfied.
 
 ### The real-phone run
 
@@ -92,6 +104,39 @@ phone a secure origin.
 5. **Against the emulation.** Scrolling the feed, opening a card, and search as
    you type: noticeably slower or smoother than `check:feed` and
    `check:search` imply?
+6. **Modes.** Rename Wander and retune it, then close and reopen the installed
+   app. Is there still only one Wander-like mode, first in the bar?
+7. **Boards.** Make a board from a card, filter the feed by it, delete it from
+   the Boards screen. Are the cards still in the feed?
+
+### How to run
+
+Requires Node 22+ and Chrome or Chromium (set `CHROME_PATH` if it is not found).
+
+```bash
+npm ci                 # install
+npm run dev            # dev server at http://localhost:5173, with the SW and /api/*
+npm run build          # production build into dist/
+npm run preview        # serve dist/
+
+npm run typecheck      # app and api/ projects
+npm run lint           # biome;  npm run lint:fix  to format
+npm test               # all unit tests
+npm run check:docs
+
+npm run check:worker   # image and search workers in Chromium
+npm run check:feed     # builds first; add -- --no-build to reuse dist/
+npm run check:search
+npm run check:backup
+npm run check:modes
+# any browser check: -- --headed to watch it
+```
+
+The initial JS budget, which CI enforces:
+
+```bash
+npm run build && cat dist/assets/index-*.js | gzip -9 | wc -c   # must be under 184320
+```
 
 ---
 
@@ -103,35 +148,28 @@ Paste this into a new session, from the repo root.
 I'm building Kindling, a local-first visual bookmarking PWA. The spec is
 `kindling-prd (1).md`; code cites it by section (§9.4) and requirement (F-1).
 
-Read, in order: CLAUDE.md (binding invariants, including: no Claude
-co-author or "Generated with Claude Code" in any commit or PR), docs/HANDOFF.md
-(current state — Phases 0-4 are complete, Phase 5 is in progress), the Phase 5
-entry at the top of docs/LOG.md, ADR 0011, then the README's "Backup" section.
-Check `git status` and `git log --oneline -8` first, and confirm the last CI
-run on main passed (`gh run list --limit 3`), including the "Backup and
-restore in Chromium" step.
+Read, in order: CLAUDE.md (binding invariants, including: no Claude co-author
+or "Generated with Claude Code" in any commit or PR), docs/HANDOFF.md (current
+state — Phases 0-4 are complete, Phase 5 is complete but for a run on a real
+phone), the two Phase 5 entries at the top of docs/LOG.md, and ADRs 0011 and
+0012. Check `git status` and `git log --oneline -8` first, and confirm the last
+CI run on main passed (`gh run list --limit 3`), including the "Backup and
+restore in Chromium" and "Modes and boards in Chromium" steps.
 
-Phase 5 continues. Export and import (§9.4) have landed and are verified;
-the manifest icons were checked. What remains, per HANDOFF.md:
+Then, in order:
 
-  1. Mode editing (F-19, F-20): rename, retune and delete modes. Read
-     `core/db/seed.ts` first — an edited seeded mode must clear `isSeeded`,
-     or the next seed revision overwrites the user's tuning — and
-     `features/feed/modes.ts` for the naming rules the merge in
-     `features/backup/merge.ts` also relies on.
-  2. The boards UI: create, rename and delete boards, and put cards on them.
-     The schema (`Board`, `Card.boardIds`, `ModeFilters.boardIds`) and backups
-     already carry boards. Decide how deleting a board treats its cards and
-     the modes that filter by it, and record it.
-  3. The results of the real-phone run, if I have done it (HANDOFF.md lists
-     the checklist): fix what it found.
-  4. Only after the above: the deferred items in the PRD's Phase 6 —
-     on-device embeddings, OCR (already has a reserved slot in search's
-     `SearchDoc`), and a sync scheme (CRDT or outbox-and-LWW) — per ADR 0002.
-     The backup's merge already uses outbox-and-LWW's rule (ADR 0011).
+  1. The real-phone run. HANDOFF.md has the seven-item checklist; I will run it
+     and bring you what it found. Fix what it found, and record it.
+  2. Only after that: the PRD's Phase 6, deferred by ADR 0002 — on-device
+     embeddings; OCR (search's `SearchDoc` already has a reserved slot for its
+     text); and a sync scheme, CRDT or outbox-and-LWW. The backup's merge
+     already uses outbox-and-LWW's rule (ADR 0011), and `Repository` writes
+     already queue an outbox entry, so start by reading ADR 0002 and
+     `core/db/repo.ts` before choosing.
 
-Verify each step in the way this codebase already does (unit tests for pure
-logic, a browser check driven over CDP for anything the DOM or a worker is
-load-bearing to), tell me what actually passed, and follow the same
-Conventional Commits and ADR/LOG/HANDOFF discipline as Phases 0-5.
+Verify each step the way this codebase already does — unit tests for pure
+logic, a browser check driven over CDP where the DOM or a worker is
+load-bearing — tell me what actually passed with numbers, and say plainly what
+you did not run. Follow the same Conventional Commits and ADR/LOG/HANDOFF
+discipline as Phases 0-5.
 ````
